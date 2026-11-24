@@ -176,6 +176,18 @@ Binding写入与相同字段 `project.binding.approved` 审计现持同一Store�
 
 先证明这条链路，再扩展项目索引、设备感知和多机调度。
 
+### 首个真实 IM 垂直切片
+
+在现有 M0 `Source / Trigger / Thread` 与单机任务链之上，选择一个实际 IM 平台完成一次真实入站和回复闭环；具体平台由原型阶段的 API、凭据与测试环境决定，不同时铺开多个平台。
+
+- 实现独立的 IM Connector，将平台 Webhook / 事件流映射到 `SourceInstance / Thread / Trigger`，验证请求签名、事件身份、幂等、乱序与掉线补偿；
+- 建立平台用户、会话与当前已认证 Loom Principal / Thread 的显式映射，凭据使用宿主支持的存储，不由消息正文或平台身份自动产生 Grant；
+- 先支持一类受限的明确任务请求，沿用人工确认、既有 Grant / ProjectBinding / Node / Worker、Ticket / Assignment 和结构化 Report，不将通用自然语言直接变成执行权限；
+- 将真实任务状态、需要审批和最终 Artifact 引用回复到同一 IM Thread，区分消息已接收、任务已创建与任务已完成；
+- 以一个真实平台的端到端场景验收收消息、重复投递、确认 / 拒绝、执行、回复与中心重启恢复，再据此沉淀 M6 的 Source / Channel SDK。
+
+这属于后续接入切片，**不是当前已实现能力**；现有 `web` Source 和固定短语测试不作为真实 IM / OAuth、通用对话意图、多 Principal 隔离或多平台支持已完成的证据。
+
 - **M0/M1 的局部凭据引用切片**：单机隔离 DSH Provider 的一次合成 record 已跑通 `inspect present → 独立撤销 Grant + 真实检查 Artifact → real delete → 无播种 restart missing`。两次在线授权（含破坏性调用前）复验当前 Grant/Lease/Binding/原字节证明，错误 scope、篡改 Artifact 和撤权拒绝；报告也验算 scope digest 与 Grant 结果。只有元数据，没有真实 Secret 内容、凭据发现/克隆/联网、OS CredentialStore、生产 Provider 或远程授权。详见 [tests/harness/CREDENTIAL_REF.md](tests/harness/CREDENTIAL_REF.md)。
 
 M1 局部新增：版本化 Inventory/ResourceObservation 已在本机验证 13 项针对缺失/陈旧/忙碌/未知/拒绝/权限隔离的测试，另有执行时 busy/offline/unknown 分支。`crates/concierge/src/inventory_probe.rs` 仅执行受限 canonical root、只读解析和显式 opt-in 的 `uname/system_profiler` 查询，未宣称真实 GPU/模型/图片能力。PlacementDecision 仅解释已绑定 Grant 的可用性，不另发证。接口和平台验证范围见 [docs/IMPLEMENTATION_STATUS.md](docs/IMPLEMENTATION_STATUS.md)。
@@ -544,7 +556,7 @@ Loom 能从使用中提出真正有用的 Memory / Skill 建议；长期记忆�
 
 - 开源核心协调器、Host Agent、协议与默认 UI；
 - 版本化 Resource / Project / Model / Grant / Artifact / Conversation / Memory / Skill Schema；
-- Harness SDK 与 Source / Channel SDK；
+- Harness SDK 与 Source / Channel SDK，吸收首个真实 IM 垂直切片中已验证的来源身份、事件恢复和回复契约，不预先把单一平台 API 固定为通用协议；
 - 用户规则、能力、设备定义、显示偏好，以及经用户审核并脱敏的 Memory / Skill 导入导出；
 - 第三方 Adapter 的兼容性与安全测试套件。
 
@@ -629,6 +641,7 @@ Loom 能从使用中提出真正有用的 Memory / Skill 建议；长期记忆�
 - 移动离线访问的最小只读缓存，以及如何过期、加密与撤销，不把本地副本当权威状态；
 - 多少次、多大一致性才形成习惯建议，以及如何对不同建议类型减少打扰；
 - 原始会话与 HabitObservation / Candidate 的默认保留期限，以及删除证据后来源如何呈现。
+- 首个真实 IM 垂直切片选择哪个平台，以及其 Principal 映射、凭据托管、审批交互和回复能力如何通过原型验证。
 
 ## 7. 近期完成定义
 
