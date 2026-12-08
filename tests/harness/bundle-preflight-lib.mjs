@@ -5,9 +5,9 @@ import { homedir, tmpdir } from 'node:os'
 import { basename, dirname, isAbsolute, join, resolve, sep } from 'node:path'
 import { pathToFileURL } from 'node:url'
 
-export const EXPECTED = Object.freeze({ name: '@loom/dsh-loom', version: '0.0.0', inject: ['tools', 'sessionPersistence', 'agents'] })
+export const EXPECTED = Object.freeze({ name: '@loom/dsh-loom', version: '0.2.0', inject: ['tools', 'sessionPersistence', 'agents'] })
 export const LIMITS = Object.freeze({ manifest: 64 * 1024, patch: 64 * 1024, readme: 1024 * 1024, locale: 1024 * 1024, icon: 256 * 1024, source: 256 * 1024, files: 512, total: 8 * 1024 * 1024 })
-const REQUIRED_EXPORTS = ['.', './lib/*', './locale/*.json', './icon']
+const REQUIRED_EXPORTS = ['.', './client', './configuration', './lib/*', './locale/*.json', './icon']
 const SAFE_CONFIG = Object.freeze({ enabled: false, allow_workers: false, executor: 'unsupported' })
 const PATCH_CONFIG_KEYS = new Set(['enabled', 'allow_workers', 'executor', 'base_url', 'state_dir', 'artifact_dir', 'enrollment_code', 'model_text_tasks', 'model_descriptor_tasks', 'credential_broker_tasks', 'allow_dsh_agent_creation', 'bounded_fixture_effects', 'fixture_code_tools', 'delegation_tools', 'delegation_project_root', 'agent_session_id', 'profile_id', 'project_roots', 'provider', 'model', 'reasoning_effort', 'max_tokens', 'max_active_workers', 'heartbeat_ms', 'poll_seconds', 'request_timeout_ms'])
 const SAFE_EXTENSION = new Set(['.js', '.mjs', '.cjs', '.json', '.md', '.markdown', '.svg', '.png', '.jpg', '.jpeg', '.webp', '.txt'])
@@ -111,10 +111,10 @@ export function parseFixedPatch(text, expectedName) {
     const row = { config: {}, _keys: new Set() }
     if (match[1]) row[match[1]] = rowText.includes('::') ? fail('invalid_patch_name_separator') : parseYamlScalar(match[2] || '')
     row._keys.add(match[1])
-    while (cursor < lines.length && lines[cursor].indent >= 6) {
+    while (cursor < lines.length && lines[cursor].indent >= 6 && lines[cursor].indent !== 4) {
       const line = lines[cursor++]
       if (line.indent === 6) {
-        if (line.text === 'config:') { if (row._keys.has('config')) fail('duplicate_patch_config'); row._keys.add('config'); continue }
+        if (/^config:(?:\s*\{\})?$/.test(line.text)) { if (row._keys.has('config')) fail('duplicate_patch_config'); row._keys.add('config'); continue }
         const entry = /^([A-Za-z_][\w.-]*):(?:\s*(.*))?$/.exec(line.text)
         if (!entry || row._keys.has(entry[1])) fail('duplicate_or_invalid_patch_field')
         if (entry[1] === 'name' && line.text.includes('::')) fail('invalid_patch_name_separator')
@@ -127,19 +127,26 @@ export function parseFixedPatch(text, expectedName) {
       } else fail('unsupported_patch_indentation')
     }
     if (typeof row.id !== 'string' || !row.id || ids.has(row.id)) fail('missing_or_duplicate_patch_id'); ids.add(row.id)
-    if (row.name !== expectedName) fail('patch_name_mismatch')
+    if (row.id === 'loom-local-node' && row.name !== expectedName) fail('patch_name_mismatch')
+    if (row.id === 'loom-configuration-defaults' && row.name !== `${expectedName}/configuration`) fail('configuration_patch_mismatch')
     if ([...row._keys].some((key) => !['id', 'name', 'config'].includes(key))) fail('unknown_patch_field')
     if (row.enabled !== undefined || row.allow_workers !== undefined) fail('activation_fields_belong_in_config')
     rows.push(frozen({ id: row.id, name: row.name, config: row.config }))
   }
-  if (rows.length !== 1) fail('patch_must_insert_exactly_one_plugin')
-  const row = rows[0]
+  for (const other of rows.filter(row => row.id !== 'loom-local-node')) {
+    if (other.id !== 'loom-configuration-defaults' || other.name !== `${expectedName}/configuration`) fail('configuration_patch_mismatch')
+    if (Object.keys(other.config).some(key => !['profile_id', 'state_dir', 'artifact_dir'].includes(key))) fail('configuration_suggestion_not_read_only')
+  }
+  if (rows.length !== 1 && rows.length !== 2) fail('patch_must_insert_execution_and_configuration_rows')
+  const row = rows.find(row => row.id === 'loom-local-node')
+  if (!row || row.name !== expectedName) fail('patch_name_mismatch')
   for (const [key, value] of Object.entries(SAFE_CONFIG)) if (row.config[key] !== value) fail(`unsafe_default:${key}`)
   for (const key of ['enabled', 'allow_workers', 'allow_dsh_agent_creation', 'model_text_tasks', 'model_descriptor_tasks', 'bounded_fixture_effects', 'fixture_code_tools']) if (row.config[key] !== undefined && typeof row.config[key] !== 'boolean') fail(`non_boolean_config:${key}`)
   return rows
 }
 function parseYamlScalar(value) {
   if (!value) return ''
+  if (value === '{}') return { __emptyMapping: true }
   if (value[0] === "'") { if (!/^'(?:[^']|'')*'$/.test(value)) fail('unsupported_yaml_scalar'); return value.slice(1, -1).replaceAll("''", "'") }
   if (value[0] === '"') { try { return JSON.parse(value) } catch { fail('unsupported_yaml_scalar') } }
   if (/^(?:true|false)$/.test(value)) return value === 'true'
@@ -211,6 +218,12 @@ export async function inspectBundle({ rawRoot, expected = EXPECTED, secrets = []
     const target = localPath(value)
     if (id === '.') { if (target !== 'index.js') fail('unexpected_entrypoint') }
     else if (id === './lib/*') { if (target !== 'lib/*') fail('unexpected_library_export') }
+    else if (id === './client') { if (target !== 'client.js') fail('unexpected_client_export') }
+    else if (id === './connection-client') { if (target !== 'lib/connection-client.js') fail('unexpected_connection_export') }
+    else if (id === './client-config') { if (target !== 'client-config.mjs') fail('unexpected_client_config_export') }
+    else if (id === './client-requests') { if (target !== 'client-requests.mjs') fail('unexpected_client_request_export') }
+    else if (id === './node-client/*') { if (target !== 'src/*') fail('unexpected_node_client_export') }
+    else if (id === './configuration') { if (target !== 'configuration.js') fail('unexpected_configuration_export') }
     else if (id === './locale/*.json') { if (target !== 'locale/*.json') fail('unexpected_locale_export') }
     else if (id === './icon') { if (!/^icon\.(?:svg|png|jpe?g|webp)$/.test(target)) fail('unexpected_icon_export') }
     else fail('unrecognized_export')
@@ -261,12 +274,15 @@ export async function inspectBundle({ rawRoot, expected = EXPECTED, secrets = []
       if (!valid) fail('icon_bytes_do_not_match_declared_format')
     }
   }
-  if (!/node --check plugins\/dsh-loom\/index\.js/.test(readmeText) || !/not installed by this repository/.test(readmeText)) fail('readme_entrypoints_or_limits_missing')
+  if (manifest.exports['./client'] !== './client.js' || manifest.exports['./configuration'] !== './configuration.js') fail('config_client_exports_required')
+  if (!/(?:node --check plugins\/dsh-loom\/index\.js|corepack pnpm@12\.21\.0 --dir plugins\/dsh-loom(?: test| check))/.test(readmeText)
+    || !readmeText.includes('连接到 Loom')
+    || !readmeText.includes('默认不连接中心')) fail('readme_entrypoints_or_limits_missing')
   records.push(check('payload.metadata', 'pass', { file_count: files.size, total_bytes: [...files.values()].reduce((n, file) => n + file.size, 0), locales: sorted.filter((path) => path.startsWith('locale/')), icon: localPath(manifest.exports['./icon']) }))
 
   const staticImports = new Set()
   const dependencies = Object.entries(manifest.dependencies || {})
-  const declared = new Set(dependencies.map(([name]) => name))
+  const declared = new Set([...Object.keys(manifest.dependencies || {}), ...Object.keys(manifest.peerDependencies || {})])
   for (const file of files.values()) if (/\.(?:js|mjs|cjs)$/.test(file.path)) {
     const source = strictUtf8(await readSafe(root, file.path, LIMITS.source))
     const pattern = /(?:^|\n)\s*(?:import|export)\s+(?:[^'"\n]*?\s+from\s+)?['"]([^'"]+)['"]/g
@@ -375,7 +391,7 @@ async function boundedImport(root, workspace, manifest, dependencyRoot) {
       checks.push(check('apply.activation', 'not_run', 'Import-only structural probe; no ctx/effect, registration, scheduler, UI, credentials, or Host activation.'))
     } catch (error) { checks.push(check('module.dynamic_import', 'fail', error instanceof PreflightError ? error.code : 'invalid_import_probe_response')) }
   } else {
-    checks.push(check('module.dynamic_import', 'fail', { reason: result.timedOut ? 'bounded_import_timeout' : 'bounded_import_failed', exit_code: result.code, output_bytes: result.stdoutBytes + result.stderrBytes }))
+    checks.push(check('module.dynamic_import', 'fail', { reason: result.timedOut ? 'bounded_import_timeout' : 'bounded_import_failed', exit_code: result.code, output_bytes: result.stdoutBytes + result.stderrBytes, error_summary: redact(result.stderr,[],240) }))
   }
   return checks
 }

@@ -4,7 +4,6 @@ import { appendFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { PROFILE, installation, profilePatch, redact, sleep } from './environment.mjs'
-
 /** Exactly the installed SDK JSON-RPC wire protocol, with private stderr and no secret fields. */
 export class FixtureHost extends EventEmitter {
   constructor(root, env, secrets = [], initializeModel = { provider: 'loom-stub', model: 'loom-stub-v1' }) {

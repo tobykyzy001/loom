@@ -5,7 +5,7 @@
         enabled: false
         allow_workers: false
         executor: 'unsupported'
-        base_url: 'http://127.0.0.1:8765'
+        base_url: 'http://127.0.0.1:8787'
         state_dir: ''
         artifact_dir: ''
         allow_dsh_agent_creation: false
@@ -14,3 +14,6 @@
         max_active_workers: 1
         heartbeat_ms: 15000
         poll_seconds: 1
+    - id: loom-configuration-defaults
+      name: '@loom/dsh-loom/configuration'
+      config: {}

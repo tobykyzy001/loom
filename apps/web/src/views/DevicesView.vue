@@ -10,10 +10,10 @@ import EmptyState from '../components/EmptyState.vue'
 import type { ModelInventoryData } from '../api/types'
 
 type Nodes = LoomNode[]
-withDefaults(defineProps<{ nodes: Nodes; projects?: Project[]; grants?: Grant[]; evaluations?: Record<string, ImageEvaluationState>; busy?: boolean; loading?: boolean; inventory?: ModelInventoryData | null; inventoryLoading?: boolean; inventoryError?: string }>(), {
+withDefaults(defineProps<{ nodes: Nodes; projects?: Project[]; grants?: Grant[]; evaluations?: Record<string, ImageEvaluationState>; busy?: boolean; revokeBusy?: boolean; revokeError?: string; loading?: boolean; inventory?: ModelInventoryData | null; inventoryLoading?: boolean; inventoryError?: string }>(), {
   projects: () => [], grants: () => [], evaluations: () => ({}),
 })
-const emit = defineEmits<{ enroll: []; 'refresh-inventory': []; 'assess-image': [{ node: LoomNode; grant: Grant }] }>()
+const emit = defineEmits<{ enroll: []; revoke: [node: LoomNode]; 'refresh-inventory': []; 'assess-image': [{ node: LoomNode; grant: Grant }] }>()
 const copied = ref(false)
 const copyError = ref(false)
 const enrollment = ref<{ code?: string; expires_at?: string } | null>(null)
@@ -44,6 +44,31 @@ function factStatus(node: LoomNode, resource: string): string {
 }
 const onlineCount = (nodes: Nodes) => nodes.filter(nodeOnline).length
 const revoked = (node: LoomNode) => Boolean(node.revoked_at)
+interface NodeWorkerSummary {
+  id?: string
+  worker_id?: string
+  profile_id?: string
+  harness_kind?: string
+}
+type DetailedLoomNode = LoomNode & { registered_at?: string; workers?: NodeWorkerSummary[] }
+const nodeWorkers = (node: LoomNode): NodeWorkerSummary[] => (node as DetailedLoomNode).workers ?? []
+const nodeRegisteredAt = (node: LoomNode) => (node as DetailedLoomNode).registered_at
+function nodeDisplayTitle(node: LoomNode): string {
+  const name = node.name?.trim()
+  if (name) return name
+  const profile = nodeWorkers(node).find(worker => worker.profile_id?.trim())?.profile_id?.trim()
+  if (profile) return profile
+  return node.id.length > 16 ? `节点 ${node.id.slice(0, 8)}…${node.id.slice(-4)}` : node.id
+}
+function workerSummary(worker: NodeWorkerSummary): string {
+  return [worker.profile_id, worker.harness_kind, worker.worker_id ?? worker.id]
+    .filter((value): value is string => Boolean(value?.trim()))
+    .join(' · ') || '详情未提供'
+}
+function requestRevoke(node: LoomNode) {
+  // A shared Node ID is not enough authority to choose an installation.
+  if (node.installation_id) emit('revoke', node)
+}
 const hasFreshSnapshot = (node: LoomNode) => nodeOnline(node)
 async function copyCode() {
   copyError.value = false
@@ -92,21 +117,39 @@ defineExpose({ setEnrollment })
       <EmptyState v-if="!loading && !nodes.length" icon="devices" title="还没有已注册的设备" description="请安装并主动注册 Local Node。配对码不等于任务权限，也不会自动安装任何插件。" />
       <div v-else-if="nodes.length" class="node-list">
         <article v-for="node in nodes" :key="nodeIdentityKey(node)" :data-installation-id="node.installation_id" class="node-item">
-          <span class="node-avatar" :class="{ offline: !nodeOnline(node) }"><AppIcon name="devices" :size="24" /></span>
-          <div class="node-body">
-            <div class="node-heading">
-              <h3>{{ node.name || node.id }}</h3>
-              <span class="status-badge" :class="revoked(node) || !hasFreshSnapshot(node) ? 'neutral' : node.status === 'degraded' ? 'waiting' : 'active'" :data-device-presence="revoked(node) ? 'revoked' : hasFreshSnapshot(node) ? 'active' : 'offline'"><span class="status-dot" />{{ revoked(node) ? '已撤销' : nodeOnline(node) ? (node.status === 'busy' ? '忙碌' : node.status === 'degraded' ? '降级' : '在线') : '离线' }}</span>
-              <span v-if="!revoked(node) && !nodeOnline(node) && (node.freshness === 'stale_offline' || heartbeatStale(node.last_heartbeat ?? node.last_seen_at))" class="status-badge waiting" title="中心已超过新鲜阈值未收到有效心跳；节点和物理网络的实际状态没有被另行测得。">心跳陈旧</span>
+          <div class="node-main">
+            <span class="node-avatar" :class="{ offline: !nodeOnline(node) }"><AppIcon name="devices" :size="24" /></span>
+            <div class="node-body">
+              <div class="node-heading">
+                <h3>{{ nodeDisplayTitle(node) }}</h3>
+                <span class="status-badge" :class="revoked(node) || !hasFreshSnapshot(node) ? 'neutral' : node.status === 'degraded' ? 'waiting' : 'active'" :data-device-presence="revoked(node) ? 'revoked' : hasFreshSnapshot(node) ? 'active' : 'offline'"><span class="status-dot" />{{ revoked(node) ? '已撤销' : nodeOnline(node) ? (node.status === 'busy' ? '忙碌' : node.status === 'degraded' ? '降级' : '在线') : '离线' }}</span>
+                <span v-if="!revoked(node) && !nodeOnline(node) && (node.freshness === 'stale_offline' || heartbeatStale(node.last_heartbeat ?? node.last_seen_at))" class="status-badge waiting" title="中心已超过新鲜阈值未收到有效心跳；节点和物理网络的实际状态没有被另行测得。">心跳陈旧</span>
+              </div>
+              <div class="node-meta">
+                <span><AppIcon name="clock" :size="14" />最后心跳 {{ formatTime(node.last_heartbeat ?? node.last_seen_at, true) }}</span>
+                <span v-if="node.installation_id">安装 {{ node.installation_id.slice(0, 14) }}</span>
+                <span class="node-trust"><AppIcon :name="node.trusted === false ? 'warning' : 'lock'" :size="15" />{{ node.trusted === false ? '尚未信任' : node.trusted ? '已明确信任' : '信任详情未提供' }}<span v-if="factStatus(node, 'hardware') !== 'unknown'"> · {{ factStatus(node, 'hardware') }}</span></span>
+              </div>
+              <p v-if="!hasFreshSnapshot(node) && !revoked(node)" class="muted small node-presence-note">这是末次心跳快照。中心没有新的有效心跳，不能把旧状态宣称为在线；也不是实际设备或网络状态的新测量。</p>
+              <p v-if="revoked(node)" class="muted small node-presence-note">该安装身份已撤销；仅保留历史心跳时间，不会因此恢复任务授权。</p>
+              <div v-if="node.capabilities?.length" class="capability-list"><span v-for="capability in node.capabilities" :key="capabilityName(capability)">{{ capabilityName(capability) }}</span></div><p v-else class="muted small">未声明可用能力。不能按在线状态假定任务可执行。</p>
+              <div class="node-facts"><span>系统 · {{ factValue(node, 'hardware.os') }}</span><span>架构 · {{ factValue(node, 'hardware.arch') }}</span><span>内存 · {{ factValue(node, 'hardware.memory_bytes') }}</span><span>模型适配 · {{ factValue(node, 'model.adapter') }}</span></div>
+              <details class="node-details">
+                <summary>节点详情</summary>
+                <dl class="node-details-list">
+                  <div><dt>Node ID</dt><dd class="mono">{{ node.node_id ?? node.id }}</dd></div>
+                  <div v-if="node.installation_id"><dt>Installation ID</dt><dd class="mono">{{ node.installation_id }}</dd></div>
+                  <div v-if="nodeRegisteredAt(node)"><dt>注册时间</dt><dd><time :datetime="nodeRegisteredAt(node)">{{ formatTime(nodeRegisteredAt(node), true) }}</time></dd></div>
+                  <div v-for="(worker, index) in nodeWorkers(node)" :key="worker.worker_id ?? worker.id ?? index"><dt>Worker {{ index + 1 }}</dt><dd class="mono">{{ workerSummary(worker) }}</dd></div>
+                </dl>
+              </details>
             </div>
-            <span class="mono muted">{{ node.id }}</span>
-            <div class="node-meta"><span><AppIcon name="clock" :size="14" />最后心跳 {{ formatTime(node.last_heartbeat ?? node.last_seen_at, true) }}</span><span v-if="node.installation_id">安装 {{ node.installation_id.slice(0, 14) }}</span></div>
-            <p v-if="!hasFreshSnapshot(node) && !revoked(node)" class="muted small node-presence-note">这是末次心跳快照。中心没有新的有效心跳，不能把旧状态宣称为在线；也不是实际设备或网络状态的新测量。</p>
-            <p v-if="revoked(node)" class="muted small node-presence-note">该安装身份已撤销；仅保留历史心跳时间，不会因此恢复任务授权。</p>
-            <div v-if="node.capabilities?.length" class="capability-list"><span v-for="capability in node.capabilities" :key="capabilityName(capability)">{{ capabilityName(capability) }}</span></div><p v-else class="muted small">未声明可用能力。不能按在线状态假定任务可执行。</p>
+            <div v-if="!revoked(node)" class="node-revocation">
+              <button class="button secondary" data-revoke-installation :data-node-id="node.node_id ?? node.id"
+                :disabled="revokeBusy || !node.installation_id" aria-label="打开撤销此安装的确认" @click="requestRevoke(node)">撤销节点</button>
+              <p v-if="revokeError" class="form-error" role="alert">{{ revokeError }}</p>
+            </div>
           </div>
-          <div class="node-facts"><span>系统 · {{ factValue(node, 'hardware.os') }}</span><span>架构 · {{ factValue(node, 'hardware.arch') }}</span><span>内存 · {{ factValue(node, 'hardware.memory_bytes') }}</span><span>模型适配 · {{ factValue(node, 'model.adapter') }}</span></div>
-          <div class="node-trust"><AppIcon :name="node.trusted === false ? 'warning' : 'lock'" :size="15" />{{ node.trusted === false ? '尚未信任' : node.trusted ? '已明确信任' : '信任详情未提供' }}<span v-if="factStatus(node, 'hardware') !== 'unknown'"> · {{ factStatus(node, 'hardware') }}</span></div>
           <ImageAvailabilityAssessment v-if="node.inventory" :node="node" :projects="projects" :grants="grants"
             :observation="inventory?.observations.find(value => value.node_id === node.id && value.installation_id === node.installation_id)"
             :result="evaluations[`${node.id}/${node.installation_id}`]?.result"
@@ -117,12 +160,9 @@ defineExpose({ setEnrollment })
       </div>
     </div>
     <ModelInventorySection :inventory="inventory" :loading="inventoryLoading" :error="inventoryError" @refresh="emit('refresh-inventory')" />
-    <div class="callout"><AppIcon name="help" :size="19" /><div><strong>需要添加设备？</strong><p>使用你自己的 Concierge 地址和一次性代码，在 Local Node / DSH Loom Plugin 中主动配对。Loom 不会扫描局域网、修改 DSH Profile 或远程执行安装。</p></div></div>
+    <div class="callout"><AppIcon name="help" :size="19" /><div><strong>需要添加设备？</strong><p>在 Local Node / DSH Loom Plugin 中填写你的 Concierge 根地址（例如 http://127.0.0.1:8787，不加 /api/v1）和这里的一次性配对码。插件配置与接入步骤见其详情；注册后仍需在项目页绑定 Worker，再在权限页创建 Grant。</p></div></div>
   </section>
 </template>
 <style scoped>
-.node-body { min-width: 0; }
 .node-heading { min-width: 0; overflow-wrap: anywhere; }
-.node-heading h3 { min-width: 0; overflow-wrap: anywhere; word-break: break-word; }
-.node-body > .mono { overflow-wrap: anywhere; word-break: break-all; }
 </style>

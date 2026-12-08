@@ -23,7 +23,7 @@ try {
   const projectRoot = scenario.projectRoot
   const projectId = scenario.projectId
   secret.push(server.clientToken)
-  const source = JSON.stringify({ schema: 'loom.model-descriptor.v1', provider: 'fixture-local-text', revision: 'v1', input_modalities: ['text'], local_only: true }) + '\n'
+  const source = JSON.stringify({ schema: 'loom.model-descriptor.v1', provider: 'loom-stub', revision: 'v1', input_modalities: ['text'], local_only: true }) + '\n'
   await writeFile(join(projectRoot, 'model.json'), source, { mode: 0o600 })
   const initial = await scenario.env
   host = await startIsolatedHost(root, initial, secret)
@@ -78,9 +78,11 @@ try {
   assert.equal(placement.status, 'approved_for_placement')
   assert.equal(placement.activated || placement.executable, false)
   const invoke = await grant(['invoke_text'])
+  const testBudget = { max_tokens_per_ticket: 12_000, max_tool_turns: 8, max_retries: 1 }
   const request = (grantId = invoke.id, changes = {}) => admin.post('/api/v1/tickets', {
     project_id: projectId, node_id: node.id, worker_id: 'default', grant_id: grantId,
     kind: 'model_text', provider: 'loom-stub', model: 'loom-stub-v1', model_id: model.id, placement_id: placement.id,
+    budget_policy: testBudget,
     objective: 'Invoke this particular provenance-bound-approved model_adapter text fixture.', ...changes,
   })
   for (const [grantId, label] of [[read.id, 'read'], [place.id, 'place_model']]) {

@@ -17,6 +17,12 @@ async function prepareDependency() {
   await mkdir(root, { recursive: true })
   await writeFile(join(root, 'package.json'), JSON.stringify({ name: '@deepseek-ai/schemastery', version: '3.19.0', type: 'module', exports: './index.js' }))
   await cp(fileURLToPath(new URL('./fixtures/preflight-schema-stub.mjs', import.meta.url)), join(root, 'index.js'))
+  for (const [name, version] of [['@deepseek-ai/dsh-home-paths', '0.2.2-rc.5'], ['@deepseek-ai/cosmokit', '1.9.0'], ['zod', '4.6.6']]) {
+    const target = join(syntheticDependency, ...name.split('/'))
+    await mkdir(target, { recursive: true })
+    await writeFile(join(target, 'package.json'), JSON.stringify({ name, version, type: 'module' }))
+    await writeFile(join(target, 'index.js'), 'export const dshHomePath = (...parts) => parts.join("/")\nexport const isVolatile = () => false\nexport const z = {}\n')
+  }
 }
 async function clone(modify) {
   const root = await mkdtemp(join(fixture, 'input-'))
@@ -30,7 +36,7 @@ async function test(name, body) {
 }
 async function preflight(name, modify, options = {}) {
   const root = await clone(modify)
-  const report = await runBundlePreflight({ rawRoot: root, expected: { name: '@loom/dsh-loom', version: '0.0.0', inject: ['tools', 'sessionPersistence', 'agents'] }, ...options })
+  const report = await runBundlePreflight({ rawRoot: root, expected: { name: '@loom/dsh-loom', version: '0.2.0', inject: ['tools', 'sessionPersistence', 'agents'] }, ...options })
   assert.equal(Object.isFrozen(report), true, `${name}: frozen report`)
   assert.equal(JSON.stringify(report).includes(root), false, `${name}: no absolute root leak`)
   return report
@@ -53,7 +59,7 @@ try {
   await test('real source passes static structure and reports missing runtime dependency NOT RUN', async () => {
     const report = await preflight('actual-source', null)
     assert.equal(report.outcome, 'static_pass_runtime_not_run')
-    assert.equal(report.manifest_id, '@loom/dsh-loom@0.0.0')
+    assert.equal(report.manifest_id, '@loom/dsh-loom@0.2.0')
     assert.equal(report.provenance.kind, 'synthetic fixture source declared')
     assert.equal(report.activation.apply_invoked, false)
     assert.deepEqual(report.config_defaults.enabled, false)
@@ -179,7 +185,7 @@ try {
     const report = await preflight('redaction', async (root) => { await writeFile(join(root, 'lib/credentials.txt'), secret) }, { secrets: [secret] })
     assert.doesNotMatch(JSON.stringify(report), new RegExp(`${secret}|https?://|/Users/|BEGIN .*PRIVATE KEY`))
   })
-  console.log(JSON.stringify({ suite: 'loom.bundle-preflight.selftest.v1', passed, failures, source_manifest: '@loom/dsh-loom@0.0.0', profiles_touched: false, network_used: false }, null, 2))
+  console.log(JSON.stringify({ suite: 'loom.bundle-preflight.selftest.v1', passed, failures, source_manifest: '@loom/dsh-loom@0.2.0', profiles_touched: false, network_used: false }, null, 2))
   process.exitCode = failures ? 1 : 0
 } finally {
   if (process.platform !== 'win32') await chmod(fixture, 0o700)

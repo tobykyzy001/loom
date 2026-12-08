@@ -570,11 +570,11 @@ struct ValidEntry {
     observed_at: String,
     context_window: Option<u64>,
 }
-/// Deliberately one exact stub entry. Raw foreign-provider names are never fed
-/// into an executable resource index or generalized from SDK enumeration.
+/// Admit only bounded, exact public selectors observed through the declared SDK
+/// lookup. Provider identity never supplies installation or execution authority.
 fn admit(raw: RawEntry) -> Option<ValidEntry> {
-    if raw.provider != "loom-stub"
-        || raw.model != "loom-stub-v1"
+    if safe_name(Some(&raw.provider)).is_none()
+        || safe_name(Some(&raw.model)).is_none()
         || raw.source != "host_reported"
         || !timestamp(&raw.observed_at)
         || raw.resource_state != "adapter_observed"
@@ -717,8 +717,8 @@ mod tests {
             ("prepared_call_observed", json!(false)),
             ("input_modalities", json!(["image"])),
             ("api_key", json!("MUST_NOT_LEAK")),
-            ("provider", json!("other-provider")),
-            ("model", json!("deepseek-flash")),
+            ("provider", json!("../../other-provider")),
+            ("model", json!("token-model")),
         ] {
             let mut raw = original.clone();
             raw["models"][0][key] = value;
@@ -730,8 +730,18 @@ mod tests {
                 .contains("MUST_NOT_LEAK"));
             assert!(!serde_json::to_string(&value)
                 .unwrap()
-                .contains("deepseek-flash"));
+                .contains("token-model"));
         }
+        let mut public = original.clone();
+        public["models"][0]["provider"] = json!("deepseek-official");
+        public["models"][0]["model"] = json!("deepseek-v4-flash");
+        public["findings"][0]["provider"] = json!("deepseek-official");
+        public["findings"][0]["model"] = json!("deepseek-v4-flash");
+        update(&store, public);
+        let projected = get(&store);
+        assert_eq!(projected["models"][0]["provider"], "deepseek-official");
+        assert_eq!(projected["models"][0]["model"], "deepseek-v4-flash");
+        assert_eq!(projected["models"][0]["executable"], false);
         let mut raw = original.clone();
         raw["worker_id"] = json!("shadow-worker");
         update(&store, raw);

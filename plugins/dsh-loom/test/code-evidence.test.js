@@ -8,6 +8,7 @@ import { tmpdir } from 'node:os'
 import { promisify } from 'node:util'
 import { codeEvidence, fixtureCodeTask, captureCodeResult, hasCodeRecord } from '../lib/code-evidence.js'
 import { DshAdapter } from '../lib/dsh-adapter.js'
+import { budgetGuardFor } from '../lib/budget-guard.js'
 import { registerScopedCodeTools } from '../../../tests/harness/fixtures/stub-provider/code-tools.js'
 
 const expected = 'export function add(a, b) {\n  return a + b;\n}\n'
@@ -233,6 +234,55 @@ test('a real completed nonzero test under terminal Agent error retains failed st
   assert.equal(result.artifacts.length, 2)
   assert.equal(result.effects.length, 1)
   assert.equal(result.effects[0].status, 'confirmed')
+  const verification = result.artifacts.find(artifact => artifact.metadata.media_type === 'application/json')
+  assert.equal(JSON.parse(verification.bytes.toString()).exit_code, 1)
+  assert.equal(JSON.parse(verification.bytes.toString()).passed, false)
+})
+
+test('a real failed verification keeps confirmed Effect and shifts only the task outcome to budget_exceeded on late usage', async () => {
+  const root = await setup()
+  await writeFile(join(root, 'test', 'calc.test.js'), "import test from 'node:test'\nimport assert from 'node:assert/strict'\nimport {add} from '../src/calc.js'\ntest('add', () => assert.equal(add(2,3),3))\n")
+  await run('/usr/bin/git', ['add', '--', 'test/calc.test.js'], { cwd: root, env: { PATH: '/usr/bin:/bin', HOME: root, GIT_CONFIG_NOSYSTEM: '1' } })
+  await run('/usr/bin/git', ['-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '--quiet', '-m', 'budget-after-real-failure'], { cwd: root, env: { PATH: '/usr/bin:/bin', HOME: root, GIT_CONFIG_NOSYSTEM: '1' } })
+  const listeners = new Set()
+  const session = { id: 'budget-after-failed-verification', seq: 0 }
+  const agent = { status: 'idle', session, followup: () => {} }
+  const ctx = { on: (name, fn) => { if (name === 'session/event') listeners.add(fn); return () => listeners.delete(fn) }, sessionPersistence: {}, agents: {
+    get: () => undefined, list: () => [agent],
+    create: async ({ setup }) => { await setup?.({ on: () => {}, tools: { register: () => () => {} } }, agent); return { owned: true, agent, dispose: async () => {} } },
+    resume: async () => { throw new Error('fresh source Task must not resume') },
+  } }
+  const tools = new Map()
+  const adapter = new DshAdapter(ctx, { allowCreation: true, fixtureCodeTools: async (_agentContext, scope) => {
+    await registerScopedCodeTools({ tools: { register(definition) { tools.set(definition.name, definition); return () => {} } } }, scope)
+  } })
+  const assignment = { id: 'budget-failed-verification-assignment', ticket_id: 'budget-failed-verification-ticket', node_id: 'n', kind: 'edit_file',
+    objective: 'LOOM_FIXTURE_CODE_TASK preserve failed verification before independent budget exhaustion', relative_path: 'src/calc.js', content: expected, attempt: 1,
+    budget_version: 1, budget_policy: { max_tokens_per_ticket: 1 },
+    usage: { tokens: 0, input_tokens: 0, output_tokens: 0, tool_turns: 0, retries: 0, cost_usd: null, daily_tokens: 0, daily_cost_usd: null, cost_source: null } }
+  const guard = budgetGuardFor(assignment, { deterministic: false })
+  const operation = adapter.executeAssignment(assignment, { projectRoot: root, budgetGuard: guard, reportLink: async () => {} })
+  while (tools.size < 2) await new Promise(resolve => setTimeout(resolve, 5))
+  const editResult = await tools.get('loom_fixture_code_edit').execute({ path: 'src/calc.js' }, { signal: { aborted: false } })
+  const verificationResult = await tools.get('loom_fixture_verify').execute({ path: 'src/calc.js', sha256: editResult.sha256 }, { signal: { aborted: false } })
+  assert.equal(verificationResult.exit_code, 1)
+  const emit = event => { session.seq++; for (const listener of [...listeners]) listener(session, { ...event, seq: session.seq }) }
+  emit({ type: 'turn/start', data: { turn: 1 } })
+  emit({ type: 'tool/call', data: { name: 'loom_fixture_code_edit', callId: 'edit-budget-failure', arguments: JSON.stringify({ path: 'src/calc.js' }) } })
+  emit({ type: 'tool/result', data: { message: { id: 'edit-budget-failure-result', toolCallId: 'edit-budget-failure', isError: false,
+    content: [{ type: 'text', text: JSON.stringify(editResult) }] } } })
+  emit({ type: 'tool/call', data: { name: 'loom_fixture_verify', callId: 'verify-budget-failure', arguments: JSON.stringify({ path: 'src/calc.js', sha256: editResult.sha256 }) } })
+  emit({ type: 'tool/result', data: { message: { id: 'verify-budget-failure-result', toolCallId: 'verify-budget-failure', isError: true,
+    content: [{ type: 'text', text: JSON.stringify(verificationResult) }] } } })
+  emit({ type: 'turn/end', data: { turn: 1, reason: { kind: 'completed' } } })
+  emit({ type: 'assistant/message', data: { turn: 1, step: 1, message: { content: [{ type: 'text', text: 'Actual failed verification is retained independently of the budget outcome.' }] },
+    usage: { inputTokens: 1, outputTokens: 0, totalTokens: 1 }, stream: [] } })
+  const result = await operation
+  assert.equal(result.state, 'budget_exceeded')
+  assert.equal(result.budget_reason, 'ticket_tokens')
+  assert.equal(result.effects.length, 1)
+  assert.equal(result.effects[0].status, 'confirmed')
+  assert.equal(result.artifacts.length, 2)
   const verification = result.artifacts.find(artifact => artifact.metadata.media_type === 'application/json')
   assert.equal(JSON.parse(verification.bytes.toString()).exit_code, 1)
   assert.equal(JSON.parse(verification.bytes.toString()).passed, false)

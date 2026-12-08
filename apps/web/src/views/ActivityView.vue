@@ -9,7 +9,7 @@ const props = defineProps<{ tickets: Ticket[]; projects: Project[]; audit: Audit
 const emit = defineEmits<{ select: [id: string] }>()
 const filter = ref('all')
 const labels: { value: string; label: string }[] = [
-  { value: 'all', label: '全部' }, { value: 'pending', label: '待执行' }, { value: 'running', label: '执行中' }, { value: 'waiting_approval', label: '等待批准' }, { value: 'succeeded', label: '已完成' }, { value: 'failed', label: '失败' }, { value: 'cancelled', label: '已取消' }, { value: 'reconciling', label: '对账中' },
+  { value: 'all', label: '全部' }, { value: 'pending', label: '待执行' }, { value: 'running', label: '执行中' }, { value: 'waiting_approval', label: '等待批准' }, { value: 'succeeded', label: '已完成' }, { value: 'failed', label: '失败' }, { value: 'budget_exceeded', label: '预算耗尽' }, { value: 'cancelled', label: '已取消' }, { value: 'reconciling', label: '对账中' },
 ]
 const visible = computed(() => filter.value === 'all' ? props.tickets : props.tickets.filter(ticket => ticket.status === filter.value))
 </script>

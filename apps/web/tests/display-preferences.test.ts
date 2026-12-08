@@ -62,6 +62,27 @@ afterEach(() => { vi.unstubAllGlobals(); vi.resetModules() })
 
 const preferenceRequest = (workspace: Awaited<ReturnType<typeof setup>>, method: string, ticketId?: string) => workspace.preferenceRequest(method, ticketId)
 
+describe('bounded process preferences', () => {
+  it('advances and applies a fresh Ticket generation after the bounded metadata cache evicts it', async () => {
+    const workspace = await setup(url => {
+      if (url.pathname.startsWith('/api/v1/tickets/')) {
+        const id = decodeURIComponent(url.pathname.slice('/api/v1/tickets/'.length))
+        return json(ticket(id))
+      }
+      if (url.pathname === '/api/v1/preferences') {
+        const ticketId = url.searchParams.get('ticket_id') ?? ''
+        return json(preferences(url, ticketId === 'ticket-0'))
+      }
+      return json({ audit: [] })
+    })
+    for (let index = 0; index < 65; index++) await workspace.selectTicket(`ticket-${index}`)
+    await workspace.selectTicket('ticket-0')
+    expect(workspace.state.preferences.expanded).toBe(true)
+    expect(workspace.store.values.has('loom.preferences:ticket-0')).toBe(false)
+    expect(workspace.store.values.has('loom.preferences:ticket-1')).toBe(false)
+  })
+})
+
 describe('scoped process display preferences', () => {
   it('keeps true effective Ticket preferences and explicit PUTs independent from global defaults', async () => {
     const puts: { ticketId: string | null; body: unknown }[] = []

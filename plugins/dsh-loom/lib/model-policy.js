@@ -6,10 +6,14 @@ export function validTextGrant(assignment) {
 export function exactTextRoute(config, assignment) {
   if (typeof config?.provider !== 'string' || typeof config?.model !== 'string') throw new Error('An explicit text provider/model binding is required')
   const route = { provider: assignment.provider || config.provider, model: assignment.model || config.model }
-  if (route.provider !== config.provider || route.model !== config.model || route.provider.includes('*') || route.model.includes('*')) {
+  if (route.provider !== config.provider || route.model !== config.model) {
     throw new Error('Only the explicitly configured provider/model route is authorized')
   }
-  if (route.provider.length > 160 || route.model.length > 160) throw new Error('Text model selector exceeds the bound')
+  const selector = /^[a-z0-9][a-z0-9._:-]{0,159}$/
+  if (!selector.test(route.provider) || !selector.test(route.model)
+    || ['token', 'secret', 'api_key', 'password', 'credential'].some(part => route.provider.includes(part) || route.model.includes(part))) {
+    throw new Error('Text model selectors must be bounded public identifiers')
+  }
   return route
 }
 
@@ -51,7 +55,9 @@ export async function inspectTextRoute(ctx, route) {
 export function modelRef(assignment, selected, observation, actualText, metadata) {
   return {
     schema: 'loom.model-ref.v1', kind: 'model_ref', provider: selected.provider, model: selected.model,
-    input_modalities: ['text'], kind_name: 'deterministic_fixture_text', not_live_llm: selected.provider === 'loom-stub',
+    input_modalities: ['text'], kind_name: selected.provider === 'loom-stub' ? 'deterministic_fixture_text' : 'public_host_text_model',
+    // Only the explicitly configured synthetic adapter is classified as non-live.
+    not_live_llm: selected.provider === 'loom-stub' ? true : null,
     source: 'host_reported', execution_observed: true, output_observed: Boolean(actualText),
     observed_at: new Date().toISOString(), lookup: observation,
     artifact_sha256: metadata.sha256,

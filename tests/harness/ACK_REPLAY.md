@@ -42,8 +42,8 @@ The final proof also documents the isolated baseline as `unknown/reconciling_not
 
 ## Current verified artifacts
 
-- [Actual final replay result](/tmp/loom-dsh-ack-recovery-final-XEfDLI/result.json)
-- [Source-bound proof manifest](/tmp/loom-dsh-ack-recovery-final-XEfDLI/manifest.json)
+- Actual final replay result
+- Source-bound proof manifest
 
 The final driver SHA-256 is `2bfd42b60f26cdea722b9b040d8077bccc8f95dd51b4e95be333602656656d75`, and result digest is `887f1f7b516b9312879cb30abdf9bd25973de45778f7923a977c5f94ebdc70cc`. This final driver was rerun after review required the exact tested version rather than an earlier replay whose hook only saw the initial execute. The final `ac4b958b8a1f516cdb14a0c659f0cb69391b42f2e1a8b7323c86d4631f2736b3` is the 231-byte real HTML Artifact hash, **not** a source-script hash.
 

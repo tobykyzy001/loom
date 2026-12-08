@@ -1,6 +1,6 @@
 {
   "meta": {
-    "title": "Loom 本地节点",
-    "description": "实验性的纯 Host Loom 节点脚手架，仅用于明确配置的隔离协调器或测试环境。临时 Profile 中已验证真实 DSH Agent 会话、受限工具/文件效果、有关联来源的子 Agent 以及一种零网络文本适配器。默认禁用且 executor 为 unsupported；不包含令牌或长期权限，不修改当前桌面 Profile，不证明真实 LLM 质量、远程部署、任意 Harness 或无限制执行。"
+    "title": "Loom DSH 节点",
+    "description": "让 DSH 作为 Loom 本地节点，主动连接 Concierge 并执行已授权的任务。在「插件」页打开组合包，在「连接到 Loom」区域：填中心地址和 Loom 设备页的一次性配对码，开启 Worker 后保存即可。执行方式、目录与 Session 位于高级设置，默认创建带 Host 默认模型的 Agent，目录已有适合首次连接的建议值；模型与测试开关保持默认关闭。无需另编辑 DSH 全局配置文件。注册后，在 Loom 的项目页绑定 Worker，再创建 Grant，然后提交任务。关闭总开关停止插件；关闭 Worker 只停止后续注册与领取任务，不等于取消正在执行的工作。"
   }
 }

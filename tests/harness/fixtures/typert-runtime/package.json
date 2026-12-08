@@ -1,0 +1,6 @@
+{
+  "name": "@loom-test/typert-runtime",
+  "private": true,
+  "main": "index.js",
+  "dsh": { "bundle": { "patch": "./cordis.patch.yml" } }
+}

@@ -76,9 +76,9 @@ Rust tests 的 opt-in 忽略用例也在 JSON suite scope 里明示，不计当�
 
 当前权威命令 `node scripts/verify-baseline.mjs` 在 macOS arm64 实际退出 **0**：12 个真实场景全部 PASS，七个套件全部退出 **0**（包含 Rust workspace、本地 Bare、Node、插件源测试与 Web 单测）。`--integration-only` 的实际运行亦退出 **0**，其他未选suite明确 NOT_RUN。证据：
 
-- [全量结果](/var/folders/gp/y8z6514j1dq96j4q4tj6n_hc0000gn/T/loom-baseline-verification-ht6dSh/result.json)
-- [全量摘要](/var/folders/gp/y8z6514j1dq96j4q4tj6n_hc0000gn/T/loom-baseline-verification-ht6dSh/summary.md)
-- [场景结果](/var/folders/gp/y8z6514j1dq96j4q4tj6n_hc0000gn/T/loom-baseline-verification-hHUkou/result.json)
+- 全量结果
+- 全量摘要
+- 场景结果
 
 报告封存当时的 HEAD 与 dirty_worktree 标记；该标记不代表已提交或所有增量均完成。直接 Artifact 交接、真实 DSH 生命周期与生产聊天链是各自独立入口，不通过此处 PASS 递补。
 

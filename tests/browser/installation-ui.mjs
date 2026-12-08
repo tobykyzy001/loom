@@ -55,6 +55,7 @@ const report = {
   results: {},
 }
 const sleep = ms => new Promise(ok => setTimeout(ok, ms))
+const activeBrowserRequests = new Set()
 function redact(value) {
   let text = String(value)
   for (const secret of secrets.filter(Boolean)) text = text.replaceAll(secret, '[redacted-test-secret]')
@@ -120,6 +121,11 @@ async function launchBrowser() {
   assert.equal(pages.length, 1)
   assert.equal(pages[0].url(), 'about:blank')
   page = pages[0]
+  // Closing the owned browser must not race a scheduled resource read into
+  // server shutdown. Observe both successful and failed settlements.
+  page.on('request', request => activeBrowserRequests.add(request))
+  page.on('requestfinished', request => activeBrowserRequests.delete(request))
+  page.on('requestfailed', request => activeBrowserRequests.delete(request))
   page.setDefaultTimeout(15000)
   const browserProcess = typeof browser.process === 'function' ? browser.process() : null
   owned.browserProcess = browserProcess
@@ -425,6 +431,47 @@ try {
     report.results.negative_A = { ...entry.http, backend_denial: true, backend_code: denied.error.code, visible_explanation: true, no_automatic_correction_to_B: true, pending_UI_selection_preserved: true, counts_unchanged: true }
     await closeBindingAndConfirmation()
   })
+  await phase('exact-A-revocation-confirm-cancel-authoritative-read-back', async () => {
+    const { a, b } = report.results.fixture
+    const beforeA = db(connection => connection.prepare('SELECT id,installation_id,status,revoked_at,last_heartbeat,workers,inventory FROM nodes WHERE id=? AND installation_id=?').get(a.node_id, a.installation_id))
+    const beforeB = db(connection => connection.prepare('SELECT id,installation_id,status,revoked_at,last_heartbeat,workers,inventory,capabilities,registered_at FROM nodes WHERE id=? AND installation_id=?').get(b.node_id, b.installation_id))
+    await page.locator('.main-nav').getByRole('button', { name: '设备', exact: true }).click()
+    const cardA = page.locator(`.node-item[data-installation-id="${a.installation_id}"]`)
+    await cardA.locator('[data-revoke-installation]').waitFor()
+    await cardA.locator('[data-revoke-installation]').click()
+    await page.locator('.confirm-modal').waitFor()
+    const preview = await page.locator('.confirm-modal').innerText()
+    assert.ok(preview.includes(a.installation_id) && preview.includes(a.node_id))
+    assert.ok(!preview.includes(b.installation_id))
+    await page.getByRole('button', { name: '返回检查', exact: true }).click()
+    await page.locator('.confirm-modal').waitFor({ state: 'hidden' })
+    assert.equal(nodeRow(a.installation_id).revoked_at, null)
+    assert.equal(nodeRow(b.installation_id).revoked_at, null)
+    await cardA.locator('[data-revoke-installation]').click()
+    const waiting = page.waitForResponse(response => response.request().method() === 'POST' && new URL(response.url()).pathname === `/api/v1/nodes/${encodeURIComponent(a.node_id)}/revoke`)
+    await page.getByRole('button', { name: '确认撤销此安装', exact: true }).click()
+    const response = await waiting
+    assert.deepEqual(response.request().postDataJSON(), { installation_id: a.installation_id })
+    assert.equal(response.status(), 200)
+    const receipt = await response.json()
+    assert.equal(receipt.revoked, true)
+    assert.equal(receipt.installation_id, a.installation_id)
+    await page.locator('.confirm-modal').waitFor({ state: 'hidden' })
+    await cardA.locator('[data-device-presence="revoked"]').waitFor()
+    assert.equal(await cardA.locator('[data-revoke-installation]').count(), 0)
+    assert.equal(await page.locator(`.node-item[data-installation-id="${b.installation_id}"] [data-revoke-installation]`).count(), 1)
+    const afterB = db(connection => connection.prepare('SELECT id,installation_id,status,revoked_at,last_heartbeat,workers,inventory,capabilities,registered_at FROM nodes WHERE id=? AND installation_id=?').get(b.node_id, b.installation_id))
+    assert.deepEqual({ ...afterB }, { ...beforeB }, 'Revoking A must retain every B field')
+    const afterA = nodeRow(a.installation_id)
+    assert.equal(afterA.revoked_at, receipt.revoked_at)
+    const afterAFull = db(connection => connection.prepare('SELECT id,installation_id,status,revoked_at,last_heartbeat,workers,inventory FROM nodes WHERE id=? AND installation_id=?').get(a.node_id, a.installation_id))
+    assert.equal(afterAFull.status, 'revoked')
+    assert.equal(afterAFull.revoked_at, receipt.revoked_at)
+    assert.equal(JSON.parse(afterAFull.inventory).project_roots[report.project_id], report.results.fixture.a.root)
+    const latest = (await admin.get('/api/v1/nodes')).nodes
+    assert.equal(latest.find(node => node.installation_id === b.installation_id).revoked_at, null)
+    report.results.exact_installation_revocation = { body: response.request().postDataJSON(), receipt, cancel_before_any_POST: true, A_UI_after_authoritative_read_back: true, all_B_fields_preserved: afterB, B_UI_still_present: true, grant_is_independent_history: true }
+  })
   await phase('controlled-single-usable-installation-legacy-payload', async () => {
     const { project_id, a, b } = { project_id: report.project_id, ...report.results.fixture }
     // A controlled negative DB setup ONLY, not a claimed per-Installation revoke API.
@@ -463,7 +510,7 @@ try {
     assert.equal(bindingAudits(), 2)
     entry.http = { method: 'POST', path: '/api/v1/project-bindings', status: response.status(), request: payload, response: returned }
     delete entry.request
-    report.results.legacy_payload = { ...entry.http, own_installation_id_property_omitted: true, returned_and_persisted_exact_B: true, setup: 'controlled SQL revoked_at on A, not a production per-Installation revocation protocol' }
+    report.results.legacy_payload = { ...entry.http, own_installation_id_property_omitted: true, returned_and_persisted_exact_B: true, setup: 'subsequent legacy payload after independently verified A revocation and controlled SQL consistency fixture' }
   })
   report.phase = 'success'
 } catch (error) {
@@ -472,6 +519,11 @@ try {
   if (finishing) throw new Error('Unexpected duplicate cleanup')
   finishing = true
   const actions = []
+  if (context) {
+    await bounded(async () => {
+      while (activeBrowserRequests.size) await sleep(10)
+    }, 'complete observed browser requests before owned shutdown', 10000).catch(error => { report.cleanup_error = redact(error) })
+  }
   if (context) await bounded(context.close(), 'owned persistent browser context close', 15000).catch(error => { report.cleanup_error = redact(error) })
   else if (browser) await bounded(browser.close(), 'owned browser close', 15000).catch(error => { report.cleanup_error = redact(error) })
   await stopChild(owned.browserProcess)
@@ -504,10 +556,11 @@ try {
   report.driver_sha256 = createHash('sha256').update(await readFile(fileURLToPath(import.meta.url))).digest('hex')
   report.http_request_metadata = report.browser_requests?.map(entry => entry.http)
   delete report.browser_requests
+  report.source_and_ui_revocation = report.results.exact_installation_revocation || null
   report.scope_limits = [
     'The post-binding Grant is a separate authenticated admin API call, not an Access UI Grant submission.',
     'Two Installations are logical local fixtures sharing a legitimate public key; no second physical host or DSH installation is claimed.',
-    'Manual SQL revocation is only a legacy negative setup, not an administrative per-Installation revocation protocol.',
+    'Manual SQL revocation below is only a legacy single-installation negative setup, not the proof of the separate earlier confirmed exact-Installation revocation UI.',
     'No optional selected-then-revoked stale-modal test is included; the whole-Node stale-refresh path is not asserted here.',
     'No task execution, tickets, assignments, reports, artifacts, effects, real LLM, Compose 1+3 or mobile device is exercised.',
     'The 390px measurement is a real DOM viewport check only, not a physical mobile test.',

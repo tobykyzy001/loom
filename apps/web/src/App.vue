@@ -3,6 +3,7 @@ import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
 import AppIcon, { type IconName } from './components/AppIcon.vue'
 import TicketList from './components/TicketList.vue'
 import TicketComposer from './components/TicketComposer.vue'
+import PlanDraftEditor, { type PlanResourceOption } from './components/PlanDraftEditor.vue'
 import ActivityPanel from './components/ActivityPanel.vue'
 import ProjectDialog from './components/ProjectDialog.vue'
 import ProjectBindingDialog from './components/ProjectBindingDialog.vue'
@@ -24,8 +25,9 @@ import InstallPlansView from './views/InstallPlansView.vue'
 import SkillsView from './views/SkillsView.vue'
 import AccessView from './views/AccessView.vue'
 import HelpView from './views/HelpView.vue'
-import { useWorkspace, refresh, reconnect, navigate, readPreferences, startNewTicket, selectTicket, createTicket, createProject, updatePreferences, cancelTicket, retryTicket, decideApproval, loadArtifact, downloadArtifact, createEnrollmentCode, createGrant, createProjectBinding, revokeGrant, startPolling, stopPolling, saveMemory, deleteMemory, loadResources, loadSkillEvidence, startSkillReplay, reviewSkill, loadInstallPlans, createInstallPlan, approveInstallTarget, rollbackInstallTarget, observeInstallTarget, loadModelInventory, createSourceWorkTransport, createTicketFromSource, sourceOperationError, evaluatePlacement, probeProject } from './state/workspace'
+import { useWorkspace, refresh, reconnect, navigate, readPreferences, startNewTicket, selectTicket, createTicket, createProject, updatePreferences, cancelTicket, retryTicket, extendBudget, decideApproval, loadArtifact, downloadArtifact, createEnrollmentCode, createGrant, createProjectBinding, revokeGrant, revokeNode, startPolling, stopPolling, saveMemory, deleteMemory, loadResources, loadSkillEvidence, startSkillReplay, reviewSkill, loadInstallPlans, createInstallPlan, approveInstallTarget, rollbackInstallTarget, observeInstallTarget, loadModelInventory, createSourceWorkTransport, createTicketFromSource, sourceOperationError, evaluatePlacement, probeProject, createPlanDraft, editPlanDraft, discardPlanDraft, confirmPlanDraft } from './state/workspace'
 import { nodeOnline } from './lib/format'
+import { nodeRevocationConfirmation } from './lib/nodeRevocation'
 import type { LoomNode } from './api/types'
 import { grantOperationsSummary } from './lib/permissions'
 import { canRetryTicket } from './lib/retryControl'
@@ -36,6 +38,7 @@ const showProjects = ref(false)
 const showConnection = ref(false)
 const bindingProject = ref<Project | null>(null)
 const sourcePanelOpen = ref(false)
+const planningOpen = ref(false)
 const sourceTransport = createSourceWorkTransport('browser-source', 'browser-thread')
 const sourceSubmitting = ref(false)
 const sourceFeedback = ref('')
@@ -45,8 +48,8 @@ const showMore = ref(false)
 const confirmation = ref<Confirmation | null>(null)
 const pendingAction = ref<(() => Promise<boolean>) | null>(null)
 const devicesView = ref<InstanceType<typeof DevicesView>>()
-const confirmationBusy = computed(() => state.busy['ticket-write'] || state.busy['grant-write'] || state.busy.resources || state.busy['memory-write'] || state.busy['binding-write'] || state.busy['skill-write'] || sourceSubmitting.value)
-const confirmationError = computed(() => state.errors['ticket-write'] || state.errors['grant-write'] || state.errors['memory-write'] || state.errors['binding-write'] || state.errors['skill-write'] || state.errors.confirm)
+const confirmationBusy = computed(() => state.busy['ticket-write'] || state.busy['grant-write'] || state.busy['node-write'] || state.busy.resources || state.busy['memory-write'] || state.busy['binding-write'] || state.busy['skill-write'] || sourceSubmitting.value)
+const confirmationError = computed(() => state.errors['ticket-write'] || state.errors['grant-write'] || state.errors['node-write'] || state.errors['memory-write'] || state.errors['binding-write'] || state.errors['skill-write'] || state.errors.confirm)
 const greeting = computed(() => new Date().getHours() < 12 ? '早上好' : new Date().getHours() < 18 ? '下午好' : '晚上好')
 const principalName = computed(() => bootstrap.value?.principal?.display_name ?? bootstrap.value?.principal?.name ?? bootstrap.value?.identity?.name ?? bootstrap.value?.identity?.principal ?? '个人工作空间')
 const protocolName = computed(() => bootstrap.value?.client_api ?? bootstrap.value?.api ?? bootstrap.value?.protocol_version ?? bootstrap.value?.version ?? '协议版本未知')
@@ -64,6 +67,19 @@ const navItems: { page: Page; label: string; icon: IconName }[] = [
 const ticketOpen = computed(() => state.page === 'conversation' && !!state.selectedTicketId)
 const preferenceError = computed(() => Object.entries(state.errors).filter(([key, message]) => key.startsWith('preferences:') && message).map(([, message]) => message).join(' '))
 const sourceError = computed(() => sourceFeedback.value || sourceOperationError())
+const planProjectOptions = computed<PlanResourceOption[]>(() => projects.value.map(project => ({ id: project.id, label: project.name, disabled: false })))
+const planGrantOptions = computed<PlanResourceOption[]>(() => state.grants.map(grant => ({ id: grant.id, label: `${grant.project_id} · ${grant.worker_id ?? 'worker 未知'} · ${grantOperationsSummary(grant.operations)}`, disabled: !!grant.revoked_at })))
+const planBindingOptions = computed<PlanResourceOption[]>(() => [...new Map(state.grants.filter(grant => grant.project_binding_id).map(grant => [grant.project_binding_id!, { id: grant.project_binding_id!, label: `由 Grant ${grant.id} 精确关联` }])).values()])
+const planNodeOptions = computed<PlanResourceOption[]>(() => nodes.value.map(node => ({ id: node.id, label: `${node.installation_id ?? 'Installation 未知'} · ${node.status ?? '状态未知'}`, disabled: !!node.revoked_at })))
+const planInstallationOptions = computed<PlanResourceOption[]>(() => nodes.value.filter(node => node.installation_id).map(node => ({ id: node.installation_id!, label: `Node ${node.id}`, disabled: !!node.revoked_at })))
+const planWorkerOptions = computed<PlanResourceOption[]>(() => nodes.value.flatMap(node => {
+  const workers = (node as LoomNode & { workers?: Array<{ worker_id?: string; id?: string; status?: string }> }).workers ?? []
+  return workers.flatMap(worker => {
+    const id = worker.worker_id ?? worker.id
+    return id ? [{ id, label: `${node.id}/${node.installation_id ?? '未知 Installation'} · ${worker.status ?? '状态未知'}`, disabled: !!node.revoked_at || worker.status === 'offline' }] : []
+  })
+}))
+const planMemoryOptions = computed<PlanResourceOption[]>(() => state.memories.map(memory => ({ id: memory.id, label: `${memory.scope}${memory.project_id ? `/${memory.project_id}` : ''} · 已显式保存` })))
 
 let confirmationVersion = 0
 function ask(confirm: Confirmation, action: () => Promise<boolean>) {
@@ -231,6 +247,21 @@ function bindProject(value: ProjectBindingInput) {
 function revokeGrantWithConfirmation(grant: Grant) {
   ask({ title: '撤销这个项目授权？', effect: '拒绝此 Grant 下的新工作并围栏旧执行资格。已有审计、报告和待对账效果不会删除。', changes: [`项目：${projects.value.find(p => p.id === grant.project_id)?.name ?? grant.project_id}`, `操作：${grantOperationsSummary(grant.operations)}`], danger: true, confirmLabel: '确认撤销授权' }, () => revokeGrant(grant.id))
 }
+function revokeNodeWithConfirmation(node: LoomNode) {
+  const nodeId = node.node_id ?? node.id
+  const installationId = node.installation_id
+  if (!installationId) {
+    state.errors['node-write'] = '无法确定此节点的完整 Installation 身份，未发送撤销请求。'
+    return
+  }
+  const confirmation = nodeRevocationConfirmation(node)
+  if (!confirmation) {
+    state.errors['node-write'] = '所选安装已撤销或身份失效，未发送撤销请求。'
+    return
+  }
+  // The callback closes over the frozen tuple, not a later node-list find().
+  ask(confirmation, () => revokeNode(nodeId, installationId))
+}
 const memoryCandidateData = computed(() => memoryCandidates(state.candidateMemories))
 function reviewCandidate(candidate: MemoryCandidate, decision: ReviewDecision) {
   const statusLabel = decision === 'accept' ? '接受后保存这条偏好？' : decision === 'never' ? '不再建议这个项目观察？' : decision === 'undo' && candidate.status === 'never' ? '允许重新审阅这项建议？' : decision === 'undo' ? '撤回由这条候选保存的偏好？' : decision === 'later' ? '稍后再审阅这项建议？' : '拒绝这项来源建议？'
@@ -298,11 +329,15 @@ onBeforeUnmount(() => { stopPolling(); document.removeEventListener('visibilityc
           <div v-if="!ticketOpen" class="conversation-intro"><div class="greeting"><span class="greeting-symbol">✧</span><span>{{ greeting }}。</span></div><h1>把事情交给 Loom<span class="purple-period">。</span></h1><p class="intro-text">一个入口，调动你的计算网络。<br />不必追问每一步，结果与来路始终清晰。</p>
             <div v-if="!projects.length && !state.busy.workspace" class="first-project-callout"><AppIcon name="projects" :size="18" /><div><strong>先认识你的一个真实项目</strong><p>从已存在的目录开始，默认只读。不会用假数据填满这里。</p></div><button class="button secondary" @click="showProjects = true">添加项目<AppIcon name="arrow" :size="15" /></button></div>
             <TicketComposer v-if="projects.length" :projects="projects" :is-new="true" :busy="state.busy.composer" :error="state.errors.composer" @submit="saveTicket" @add-project="showProjects = true" />
+            <div class="planner-entry"><button class="button secondary" :aria-expanded="planningOpen" @click="planningOpen = !planningOpen"><AppIcon name="sparkle" :size="15" />{{ planningOpen ? '收起 Plan 草案' : '先制作只读 Plan 草案' }}</button><span class="muted small">草案本身不会创建任务或授权</span></div>
+            <section v-if="planningOpen" class="composer planner-composer" aria-label="只读规划">
+              <PlanDraftEditor :draft="state.planDraft" :busy="state.busy['plan-write']" :error="state.errors['plan-write']" :project-options="planProjectOptions" :grant-options="planGrantOptions" :binding-options="planBindingOptions" :node-options="planNodeOptions" :installation-options="planInstallationOptions" :worker-options="planWorkerOptions" :memory-options="planMemoryOptions" @generate="createPlanDraft" @edit="editPlanDraft" @discard="discardPlanDraft" @confirm="confirmPlanDraft" />
+            </section>
             <div class="quiet-promise"><AppIcon name="shield" :size="14" />你的数据留在你的网络里，重要决定由你来做。</div>
           </div>
           <div v-if="ticketOpen && state.busy.detail" class="workspace-loading" role="status"><span class="spinner dark" /><p>正在读取任务与授权证据…</p></div>
           <EmptyState v-if="ticketOpen && !state.busy.detail && state.errors.detail" icon="warning" title="暂时无法读取这个任务" :description="state.errors.detail"><button class="button primary" @click="state.selectedTicketId && selectTask(state.selectedTicketId)">重新读取</button></EmptyState>
-          <TicketDetail v-if="ticketOpen && ticket && !state.busy.detail" :ticket="ticket" :projects="projects" :artifacts="state.artifacts" :busy="state.busy['ticket-write']" :artifact-busy="Object.keys(state.busy).some(k => k.startsWith('artifact:') && state.busy[k])" :errors="state.errors" :download-busy="state.busy" @cancel="ticketCancel" @retry="ticketRetry" @approve="approval" @artifact="artifact => ticket && void loadArtifact(ticket.id, artifact)" @download="artifact => ticket && void downloadArtifact(ticket.id, artifact)" @close="startNewTicket" />
+          <TicketDetail v-if="ticketOpen && ticket && !state.busy.detail" :ticket="ticket" :projects="projects" :artifacts="state.artifacts" :busy="state.busy['ticket-write']" :artifact-busy="Object.keys(state.busy).some(k => k.startsWith('artifact:') && state.busy[k])" :errors="state.errors" :download-busy="state.busy" @cancel="ticketCancel" @retry="ticketRetry" @extend-budget="extendBudget" @approve="approval" @artifact="artifact => ticket && void loadArtifact(ticket.id, artifact)" @download="artifact => ticket && void downloadArtifact(ticket.id, artifact)" @close="startNewTicket" />
           <TicketList v-if="!ticketOpen" :tickets="tickets.slice(0, 20)" :projects="projects" :selected-id="state.selectedTicketId" @select="selectTask" />
         </section>
         <ActivityPanel :class="{ 'mobile-inline-activity': ticketOpen }" :ticket="ticketOpen ? ticket : null" :audit="state.audit" :expanded="ticketOpen ? state.preferences.expanded : expanded" :preferences="state.preferences" :preferences-busy="!!state.busy[state.selectedTicketId ? `preferences:ticket:${state.selectedTicketId}` : 'preferences:global']" :audit-error="state.errors.audit" @open-ticket="id => void selectTask(id)" @save="(value, sender) => { const id = state.selectedTicketId ?? undefined; void updatePreferences(value, sender, id) }" />
@@ -311,7 +346,7 @@ onBeforeUnmount(() => { stopPolling(); document.removeEventListener('visibilityc
       <InstallPlansView v-else-if="state.page === 'plans'" :plans="state.installPlans" :policy="state.installPlanPolicy" :loading="state.busy.plans" :busy="state.busy['plan-write']" :error="state.errors['plan-write']" :read-error="state.errors.plans" @create="createPlan" @approve="approveTarget" @rollback="rollbackTarget" @observe="observeTarget" @refresh="void loadInstallPlans()" />
       <ActivityView v-else-if="state.page === 'activity'" :tickets="tickets" :projects="projects" :audit="state.audit" @select="selectTask" />
       <template v-else-if="state.page === 'devices'">
-        <DevicesView ref="devicesView" :nodes="nodes" :projects="projects" :grants="state.grants" :evaluations="imageEvaluations" :busy="state.busy.enrollment" :loading="state.busy.resources" :inventory="state.modelInventory" :inventory-loading="state.busy.models" :inventory-error="state.errors.models" @enroll="void enroll()" @refresh-inventory="void loadModelInventory()" @assess-image="args => void assessImageAvailability(args.node, args.grant)" />
+        <DevicesView ref="devicesView" :nodes="nodes" :projects="projects" :grants="state.grants" :evaluations="imageEvaluations" :busy="state.busy.enrollment" :revoke-busy="!!state.busy['node-write'] || !!state.busy.resources" :revoke-error="state.errors['node-write']" :loading="state.busy.resources" :inventory="state.modelInventory" :inventory-loading="state.busy.models" :inventory-error="state.errors.models" @enroll="void enroll()" @revoke="revokeNodeWithConfirmation" @refresh-inventory="void loadModelInventory()" @assess-image="args => void assessImageAvailability(args.node, args.grant)" />
         <p v-if="state.errors.enrollment" class="form-error" role="alert">{{ state.errors.enrollment }}</p>
       </template>
       <ProjectsView v-else-if="state.page === 'projects'" :projects="projects" :nodes="nodes" :expanded="expanded" :preferences-busy="state.busy['preferences:global']" :binding-busy="state.busy['binding-write']" :notice="bindingNotice" :probe-busy="state.busy" :probe-errors="state.errors" @add="showProjects = true" @bind="bindingProject = $event; state.errors.confirm = ''" @probe="project => void probeProject(project.id)" @create-grant="bindingNotice = ''; changePage('access')" @preference="value => void updatePreferences(value, '')" />

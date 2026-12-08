@@ -89,9 +89,10 @@ pub(crate) fn from_registration(
     if raw["not_live_llm"] != Value::Null && not_live_llm.is_none() {
         bail!("Model observation requires null or true rather than unverified live-model claims");
     }
-    // The original versioned ticket content remains the selector reference.
-    if requested["provider"] == "loom-stub" && not_live_llm != Some(true) {
-        bail!("The testing provider must not silently claim a live LLM");
+    // Fixture identity is an explicit evidence classification, not a provider
+    // whitelist. A declared deterministic fixture cannot claim live execution.
+    if raw["kind_name"] == "deterministic_fixture_text" && not_live_llm != Some(true) {
+        bail!("A declared testing route must not silently claim a live LLM");
     }
     let session_id = metadata["evidence"]
         .as_array()
@@ -176,6 +177,7 @@ mod tests {
         let reference = json!({
             "schema":"loom.model-ref.v1","kind":"model_ref","source":"host_reported",
             "provider":"loom-stub","model":"loom-stub-v1","input_modalities":["text"],
+            "kind_name":"deterministic_fixture_text",
             "execution_observed":true,"output_observed":true,"not_live_llm":true,
             "artifact_sha256":digest,"observed_at":crate::now(),
             "grant":{"id":"grant","operation":"invoke_text"}

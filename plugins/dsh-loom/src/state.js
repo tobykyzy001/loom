@@ -5,10 +5,15 @@ import { canonical, readJson, sha256, writeJsonAtomic } from './util.js'
 const EMPTY = { version: 1, outbox: [], assignments: {}, completions: {} }
 /** Explicitly plugin-owned node state, not an alternative session or cross-node authority. */
 export class NodeState extends EventEmitter {
-  static async open(stateDir) {
+  static async open(stateDir, { completionErrorStrategy = 'failed' } = {}) {
     const state = new NodeState(join(stateDir, 'node-state.json'))
+    if (!['failed', 'observed'].includes(completionErrorStrategy)) throw new TypeError('Invalid completion error strategy')
+    // Process-only host adaptation; never serialize this option into NodeState v1.
+    state.completionErrorStrategy = completionErrorStrategy
     const data = await readJson(state.file, structuredClone(EMPTY))
-    if (data.version !== 1 || !Array.isArray(data.outbox) || typeof data.assignments !== 'object' || typeof data.completions !== 'object') {
+    if (data.version !== 1 || !Array.isArray(data.outbox)
+      || !data.assignments || typeof data.assignments !== 'object' || Array.isArray(data.assignments)
+      || !data.completions || typeof data.completions !== 'object' || Array.isArray(data.completions)) {
       throw new Error('Invalid persistent Loom node state')
     }
     if (data.deliveries !== undefined && !Array.isArray(data.deliveries)) throw new Error('Invalid local delivery ledger')
@@ -26,7 +31,7 @@ export class NodeState extends EventEmitter {
     await state.flush()
     return state
   }
-  constructor(file) { super(); this.file = file; this.setMaxListeners(20); this.queue = Promise.resolve(); this.onceInFlight = new Map() }
+  constructor(file) { super(); this.file = file; this.setMaxListeners(20); this.queue = Promise.resolve(); this.onceInFlight = new Map(); this.completionErrorStrategy = 'failed' }
   flush() {
     const promise = this.queue.then(() => writeJsonAtomic(this.file, this.data))
     this.queue = promise.catch(() => {})
@@ -49,19 +54,22 @@ export class NodeState extends EventEmitter {
       const existing = data.outbox.find((item) => item.kind === kind && item.digest === digest)
       if (existing) return existing
       const delivered = data.deliveries?.find((item) => item.kind === kind && item.digest === digest)
-      if (delivered && kind === 'ack') {
-        if (typeof delivered.body?.request_id === 'string' && delivered.body.request_id.length > 0) {
-          const original = { ...body, request_id: delivered.body.request_id }
-          if (canonical(delivered.body) !== canonical(original)) {
-            throw new Error('Cannot replay a different ACK body with the same logical digest')
-          }
-          const item = { kind, body: original, digest: delivered.digest, attempts: 0, next_attempt_at: new Date(now).toISOString(), last_error: null }
-          data.outbox.push(item)
-          return item
+      if (delivered && (kind !== 'ack' || (typeof delivered.body?.request_id === 'string' && delivered.body.request_id.length > 0))) {
+        if (kind !== 'ack' && (typeof delivered.body?.request_id !== 'string' || !delivered.body.request_id)) {
+          throw new Error('Delivered message lacks a verifiable request identity')
         }
-        // Missing ACK request identity cannot be advertised as previously accepted.
-        // Schedule the current well-formed intent and let an actual server reconcile it.
+        const original = { ...body, request_id: delivered.body.request_id }
+        if (canonical(delivered.body) !== canonical(original)) {
+          throw new Error('Cannot replay a different body with the same logical digest')
+        }
+        const item = { kind, body: original, digest, attempts: 0, next_attempt_at: new Date(now).toISOString(), last_error: null }
+        data.outbox.push(item)
+        return item
       }
+      // A delivered ACK with a missing identity is never advertised as an
+      // accepted delivery. Schedule the new authenticated intent instead;
+      // its real server receipt can reconcile and replace corrupt metadata.
+      // Non-ACK delivered records still require an immutable existing request ID.
       const item = { kind, body, digest, attempts: 0, next_attempt_at: new Date(now).toISOString(), last_error: null }
       data.outbox.push(item); return item
     })
@@ -99,11 +107,26 @@ export class NodeState extends EventEmitter {
     const pending = { assignment_id: key, digest, state: 'running', summary: 'The deterministic operation is in progress.', artifacts: [], effects: [] }
     await this.mutate((data) => { data.completions[key] = pending })
     if (this.data.assignments[key]?.cancel_requested) {
-      return this.complete(key, { ...pending, state: 'cancelled', cancel_acknowledged: true, summary: 'Cancelled before the operation started.', artifacts: [], effects: [] })
+      return this.complete(key, { ...pending, state: 'cancelled', summary: 'Cancelled before the operation started.', artifacts: [], effects: [] })
     }
+    // Once the actual operation has started, its explicitly observed terminal
+    // fields must not be captured later as an ordinary executor exception.
     let result
     try { result = await operation() } catch (error) {
-      result = { state: error.state || 'failed', summary: error.message, cancel_acknowledged: error.cancel_acknowledged === true, session_ref: error.session_ref, artifact: null, effect: null }
+      result = this.completionErrorStrategy === 'observed'
+        ? { state: ['unknown', 'cancelled', 'failed', 'budget_exceeded'].includes(error?.state) ? error.state : 'unknown',
+          summary: error?.message || `Observed execution failed with ${typeof error}`,
+          ...(error?.cancel_acknowledged !== undefined ? { cancel_acknowledged: error.cancel_acknowledged === true } : {}),
+          ...(error?.session_ref ? { session_ref: error.session_ref } : {}),
+          ...(error?.stop_boundary ? { stop_boundary: error.stop_boundary } : {}),
+          ...(error?.usage ? { usage: error.usage } : {}),
+          ...(error?.budget_reason ? { budget_reason: error.budget_reason } : {}),
+          ...(error?.budget_guard ? { budget_guard: error.budget_guard } : {}),
+          ...(Array.isArray(error?.artifacts) ? { artifacts: [...error.artifacts] } : {}),
+          ...(Array.isArray(error?.effects) ? { effects: [...error.effects] } : {}),
+          ...(error?.code ? { code: error.code } : {}) }
+        : { state: 'failed', summary: error?.message || `Deterministic execution failed with ${typeof error}`, artifact: null, effect: null,
+          ...(error?.code ? { code: error.code } : {}) }
     }
     return this.complete(key, { ...pending, ...result, digest, assignment_id: key })
   }

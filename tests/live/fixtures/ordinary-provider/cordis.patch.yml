@@ -1,0 +1,4 @@
+- insert:
+    - id: loom-ordinary-read-zero-network
+      name: '@loom/dsh-ordinary-read-zero-network'
+      inject: [llm]

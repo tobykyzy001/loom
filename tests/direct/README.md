@@ -81,7 +81,7 @@ Negative cases separately cover missing and stopped peers, rewritten source byte
 
 The controller is really stopped and restarted on the same data directory and loopback origin. The successful outcome, explicit cancellation, revocation and reconciling Unknowns must retain their actual facts. Dynamic lease expiry fields are not mistaken for changes to work input. Final commands, cleanup, exact IDs and expected deferred exit are stored in `direct-native-result.json`; a local failure or cleanup failure identifies FAIL. No private identity or allocation tokens enter the result.
 
-The current main-agent run had **9 checks PASS / exit 0**, including three independent Unknown scenarios, one real cancellation, one successful handoff, both Grant denials, source nonce and center recovery. Evidence: [direct native result](/var/folders/gp/y8z6514j1dq96j4q4tj6n_hc0000gn/T/loom-real-http-0MDMZn/direct-native-result.json).
+The current main-agent run had **9 checks PASS / exit 0**, including three independent Unknown scenarios, one real cancellation, one successful handoff, both Grant denials, source nonce and center recovery. Evidence: direct native result.
 
 **Limits:** one macOS process set, two logical signed Nodes, one physical machine, only the selected trim-transfer. This is not cancellation-safe arbitrary general crash recovery, mid-transfer global exactly-once, a second physical Host, remote/TLS discovery, another operating system or full M2 acceptance. No DSH host, profile or LLM is run by this driver.
 

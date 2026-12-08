@@ -5,12 +5,12 @@ import { admissionFence, cancellationFence, sameAuthorizedAssignment } from '../
 
 /** Bounded outbound-only coordinator plugin runner. Idempotent local completions and backoff survive restart. */
 export class CoordinatorLoop {
-  constructor(config, executor, client) {
-    this.config = config; this.executor = executor; this.client = client
+  constructor(config, executor, client, onHeartbeat) {
+    this.config = config; this.executor = executor; this.client = client; this.onHeartbeat = onHeartbeat
     this.runner = executor.runner
     this.controller = new AbortController(); this.disposed = false; this.workerCount = 0
     this.timer = null; this.rejections = 0; this.lastError = null; this.pending = new Map()
-    this.lastAssignment = null; this.revocationStops = new Set()
+    this.lastAssignment = null; this.revocationStops = new Set(); this.acknowledgedCancellations = new Set()
   }
   get signal() { return this.controller.signal }
   start() {
@@ -29,6 +29,7 @@ export class CoordinatorLoop {
       } catch (error) {
         if (this.signal.aborted) break
         this.lastError = error.message; failures++
+        this.onHeartbeat?.(null, error.message)
         await sleep(Math.min(this.config.heartbeat_ms, 1000 * (2 ** Math.min(failures, 4))), this.signal)
       }
     }
@@ -40,6 +41,7 @@ export class CoordinatorLoop {
       capabilities: wireCapabilities(this.capabilities || []), ...(workers ? { workers } : {}), ...(inventory ? { inventory } : {}), signal: this.signal }
     // The authenticated outbound body is verified by the real Coordinator; no test-only transport log.
     await this.client.heartbeat(outgoing)
+    this.onHeartbeat?.(this.runner.nodeId)
     const delivered = await this.client.dispatchOutbox({ signal: this.signal })
     if (delivered.some((item) => item.status === 'deferred' && item.error.includes('409'))) this.rejections++
     return this.client.poll({ lastAssignmentId: this.lastAssignment?.id || null, waitSeconds: this.config.poll_seconds, signal: this.signal })
@@ -52,6 +54,10 @@ export class CoordinatorLoop {
     const taskKey = revocation ? `${assignment.id}:revocation`
       : assignment.cancel_requested ? `${assignment.id}:cancellation` : assignment.id
     if (this.pending.has(taskKey)) return
+    if (!revocation && assignment.cancel_requested && this.acknowledgedCancellations.has(assignment.id)) {
+      void this.client.dispatchOutbox().catch(error => { this.lastError = error.message })
+      return
+    }
     if (!revocation && this.lastAssignment?.id === assignment.id && this.lastAssignment.lease_epoch === assignment.lease_epoch && this.lastAssignment.grant_digest === assignment.grant_digest && !assignment.cancel_requested) return
     this.lastAssignment = assignment
     const task = this.handle(assignment).catch((error) => {
@@ -127,10 +133,26 @@ export class CoordinatorLoop {
         await this.runner.rejectAssignment(assignment, 'cancellation_delivery_fingerprint_mismatch')
         return
       }
+      if (prestart && prestart.execution_started !== false
+        && ['succeeded', 'failed', 'cancelled', 'unknown', 'budget_exceeded'].includes(prestart.state)) {
+        // A previously observed terminal result already owns its Report. Cancel
+        // redelivery is transport reconciliation, not a fresh admission event.
+        this.acknowledgedCancellations.add(assignment.id)
+        await this.executor.report(assignment, prestart)
+        await this.client.dispatchOutbox()
+        return
+      }
       const stopped = (beforeExecution && !existing) || await this.executor.cancel?.(assignment.id)
-      await this.client.acknowledge({ ticketId: assignment.ticket_id, assignmentId: assignment.id,
-        leaseEpoch: assignment.lease_epoch, accepted: stopped === true, cancelRequested: true,
-        reason: 'Cancellation requested; outcome awaits observed effect/report' })
+      // An in-flight edit_file was admitted before its first Provider/Tool call.
+      // Its observed Report/Artifacts now satisfy that same admission; another
+      // direct-stop ACK would create a second audit but add no execution evidence.
+      // Non-file/model cancellation keeps its established direct-stop transport.
+      if (!existing || assignment.kind !== 'edit_file') {
+        await this.client.acknowledge({ ticketId: assignment.ticket_id, assignmentId: assignment.id,
+          leaseEpoch: assignment.lease_epoch, accepted: stopped === true, cancelRequested: true,
+          reason: 'Cancellation requested; outcome awaits observed effect/report' })
+      }
+      this.acknowledgedCancellations.add(assignment.id)
       if (beforeExecution && !existing) {
         // Replay the durable pre-start completion, even after an ack interruption or restart.
         await this.executor.report(assignment, prestart)
@@ -248,22 +270,24 @@ async function annotateRevocation(runner, before, incoming) {
 
 export async function createClient({ base_url: baseUrl, state_dir: stateDir, artifact_dir: artifactDir, baseUrl: legacyBaseUrl, stateDir: legacyStateDir, artifactDir: legacyArtifactDir, enrollment_code: enrollmentCode, enrollmentCode: legacyEnrollmentCode, fetch, registration, request_timeout_ms, project_roots: projectRoots, profile_id: profileId }, { signal } = {}) {
   const runner = await LocalNodeRunner.create({ baseUrl: baseUrl || legacyBaseUrl, stateDir: resolve(stateDir || legacyStateDir), artifactDir: resolve(artifactDir || legacyArtifactDir),
-    enrollmentCode: enrollmentCode || legacyEnrollmentCode, fetch, registration: { profile_id: profileId, ...registration, project_roots: projectRoots }, requestTimeoutMs: request_timeout_ms, signal })
+    enrollmentCode: enrollmentCode || legacyEnrollmentCode, fetch, strategy: 'dsh', registration: { profile_id: profileId, ...registration, project_roots: projectRoots }, requestTimeoutMs: request_timeout_ms, signal })
   return { runner, client: runner.client, capabilities: runner.capabilities }
 }
-export async function runLocalDshPlugin(config, dependency, { signal } = {}) {
+export async function runLocalDshPlugin(config, dependency, { signal, onHeartbeat } = {}) {
   const stopped = () => {
     if (signal?.aborted) throw signal.reason instanceof Error ? signal.reason : new Error('Loom factory startup cancelled before Coordinator polling')
   }
   stopped()
   const context = await (dependency.createClient || createClient)({ ...config, request_timeout_ms: config.request_timeout_ms ?? config.requestTimeoutMs }, { signal })
   stopped()
+  // Registration succeeded, but do not claim the Worker is online until its
+  // executor is ready and the single Coordinator emits an accepted heartbeat.
   const local = dependency.localDispatcher(config, context.runner)
   const executor = dependency.executor || local
   // Exactly one bounded lookup per new executor before its first authenticated heartbeat.
   await timeoutWithin(executor.initializeModelCatalog?.(), 5000, executor, signal)
   stopped()
-  const loop = new CoordinatorLoop(config, executor, context.client)
+  const loop = new CoordinatorLoop(config, executor, context.client, onHeartbeat)
   loop.capabilities = executor.capabilities || context.capabilities
   loop.start()
   return loop

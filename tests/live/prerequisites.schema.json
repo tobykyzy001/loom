@@ -1,0 +1,39 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "loom.live-prerequisites.v1",
+  "title": "Zero-Provider production prerequisites for Loom A-5 Live acceptance",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema", "overall", "production_profile_used", "live_provider_calls", "checks"],
+  "properties": {
+    "schema": { "const": "loom.live-prerequisites.v1" },
+    "overall": { "const": "PASS" },
+    "production_profile_used": { "const": false },
+    "live_provider_calls": { "const": 0 },
+    "checks": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["worker_budget_enforcement", "document_artifact_lineage", "generic_worktree_diff_test_evidence"],
+      "properties": {
+        "worker_budget_enforcement": { "$ref": "#/$defs/check" },
+        "document_artifact_lineage": { "$ref": "#/$defs/check" },
+        "generic_worktree_diff_test_evidence": { "$ref": "#/$defs/check" }
+      }
+    }
+  },
+  "$defs": {
+    "check": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["status", "evidence"],
+      "properties": {
+        "status": { "const": "PASS" },
+        "evidence": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Deterministic command plus result Artifact path or immutable evidence digest. Natural-language assertions are not proof."
+        }
+      }
+    }
+  }
+}

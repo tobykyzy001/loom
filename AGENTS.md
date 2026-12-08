@@ -17,6 +17,7 @@
 | `vision.md` | 用户、产品目标、体验原则和非目标 |
 | `architecture.md` | 组件、协议、权限、恢复、存储、接口和安装的正式契约 |
 | `roadmap.md` | 里程碑范围、实施顺序与验收缺口 |
+| `docs/M0_5_GATE_PLAN.md` | M0.5 去 Fixture 真实可用闸门与并行工程治理的波次执行计划及放行清单 |
 | `docs/architecture/README.md` | 架构图的语义和维护方式，不是执行证据 |
 | `docs/DETERMINISTIC_BASELINE.md` | Rust 权威下单机确定性基准及其边界 |
 | `docs/BARE_PACKAGE.md` | 当前 Bare Host 原生打包候选的本机验证 |

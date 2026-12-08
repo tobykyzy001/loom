@@ -96,6 +96,8 @@ fn fixture() -> (DomainState, Report) {
         grant_digest: assignment.grant_digest.clone(),
         status: ReportStatus::Succeeded,
         summary: "Validated bytes written".into(),
+        usage: None,
+        budget_reason: None,
         session: Some(SessionRef {
             harness_kind: HarnessKind::parse("dsh").unwrap(),
             profile_id: ProfileId::parse("test-profile").unwrap(),
@@ -156,6 +158,8 @@ fn report(state: &DomainState, status: ReportStatus) -> Report {
         grant_digest: assignment.grant_digest.clone(),
         status,
         summary: "Synthetic evidence".into(),
+        usage: None,
+        budget_reason: None,
         session: None,
         artifacts: vec![],
         effects: if status == ReportStatus::Failed || status == ReportStatus::Unknown {

@@ -19,11 +19,15 @@ pub enum TicketStatus {
     Succeeded,
     Failed,
     Cancelled,
+    BudgetExceeded,
 }
 
 impl TicketStatus {
     pub fn is_terminal(self) -> bool {
-        matches!(self, Self::Succeeded | Self::Failed | Self::Cancelled)
+        matches!(
+            self,
+            Self::Succeeded | Self::Failed | Self::Cancelled | Self::BudgetExceeded
+        )
     }
 }
 
@@ -501,6 +505,7 @@ pub enum ReportStatus {
     Succeeded,
     Failed,
     Cancelled,
+    BudgetExceeded,
     Unknown,
 }
 
@@ -634,6 +639,10 @@ pub struct Report {
     pub grant_digest: GrantDigest,
     pub status: ReportStatus,
     pub summary: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub usage: Option<crate::budget::BudgetUsage>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub budget_reason: Option<crate::budget::BudgetExceededReason>,
     pub session: Option<SessionRef>,
     pub artifacts: Vec<ArtifactRef>,
     pub effects: Vec<Effect>,
@@ -656,6 +665,23 @@ impl Report {
             return Err(ProtocolError::InvalidReport(
                 "unknown/failed report must include structured evidence/session",
             ));
+        }
+        if let Some(usage) = &self.usage {
+            usage.validate_delta()?;
+        }
+        match self.status {
+            ReportStatus::BudgetExceeded if self.budget_reason.is_none() => {
+                return Err(ProtocolError::InvalidReport(
+                    "budget_exceeded requires an independent budget_reason derived from usage facts",
+                ));
+            }
+            ReportStatus::BudgetExceeded => {}
+            _ if self.budget_reason.is_some() => {
+                return Err(ProtocolError::InvalidReport(
+                    "budget_reason belongs only to a budget_exceeded Report",
+                ));
+            }
+            _ => {}
         }
         if self.status == ReportStatus::Cancelled && !self.cancel_acknowledged {
             return Err(ProtocolError::CancelGate(
@@ -696,6 +722,7 @@ impl Report {
             ReportStatus::Succeeded => TicketStatus::Succeeded,
             ReportStatus::Failed => TicketStatus::Failed,
             ReportStatus::Cancelled => TicketStatus::Cancelled,
+            ReportStatus::BudgetExceeded => TicketStatus::BudgetExceeded,
             ReportStatus::Unknown => TicketStatus::Reconciling,
         }
     }

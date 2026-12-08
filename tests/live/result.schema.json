@@ -1,0 +1,148 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "loom.live-acceptance-result.v1",
+  "title": "Loom M0.5 A-5 Live/Slack/physical-mobile acceptance result",
+  "type": "object",
+  "required": ["schema", "run_id", "git_commit", "triggered_by", "mode", "overall", "a5_status", "started_at", "finished_at", "live_execution_started", "provider_inference_started", "production_profile_used", "secret_values_included", "provider", "model", "budget", "conditions", "scenarios"],
+  "properties": {
+    "schema": { "const": "loom.live-acceptance-result.v1" },
+    "run_id": { "type": "string", "minLength": 1 },
+    "git_commit": { "type": "string", "minLength": 1 },
+    "triggered_by": { "type": "string", "minLength": 1 },
+    "mode": { "enum": ["preflight", "live"] },
+    "overall": { "$ref": "#/$defs/status" },
+    "a5_status": {
+      "$ref": "#/$defs/status",
+      "description": "PASS requires actual qualifying Live document+Git, real Slack, and both physical mobile matrices. A desktop narrow viewport or local run alone leaves this NOT_RUN."
+    },
+    "started_at": { "type": "string" },
+    "finished_at": { "type": "string" },
+    "live_execution_started": { "type": "boolean" },
+    "provider_inference_started": { "type": "boolean" },
+    "production_profile_used": { "const": false },
+    "secret_values_included": { "const": false },
+    "provider": { "type": ["string", "null"] },
+    "model": { "type": ["string", "null"] },
+    "parameters": { "type": "object" },
+    "versions": { "type": "object" },
+    "budget": {
+      "type": "object",
+      "description": "Explicit configured limits and missing/invalid fields. Example values are never treated as calibrated thresholds or implicit spend authorization."
+    },
+    "actual_usage": {
+      "type": "object",
+      "description": "Ticket usage projections. Null/unknown cost remains unknown and is distinct from a known zero."
+    },
+    "conditions": {
+      "type": "object",
+      "required": ["live", "external"],
+      "properties": {
+        "live": { "type": "array", "items": { "$ref": "#/$defs/condition" } },
+        "external": { "type": "array", "items": { "$ref": "#/$defs/condition" } }
+      }
+    },
+    "scenarios": { "type": "array", "items": { "$ref": "#/$defs/scenario" } },
+    "tickets": { "type": "object" },
+    "restart": { "type": "object" },
+    "cleanup": { "type": "object" },
+    "missing_live_prerequisites": { "type": "array", "items": { "type": "string" } },
+    "evidence_policy": { "type": "string" }
+  },
+  "$defs": {
+    "status": { "enum": ["PASS", "FAIL", "NOT_RUN"] },
+    "attribution": { "enum": ["environment", "protocol", "policy", "harness", "model_behavior", "budget"] },
+    "condition": {
+      "type": "object",
+      "required": ["id", "status", "ready", "missing"],
+      "properties": {
+        "id": { "type": "string", "minLength": 1 },
+        "title": { "type": "string" },
+        "status": { "const": "NOT_RUN" },
+        "ready": { "type": "boolean" },
+        "missing": { "type": "array", "items": { "type": "string" } },
+        "evidence": { "type": "object" }
+      }
+    },
+    "check": {
+      "type": "object",
+      "required": ["id", "status", "evidence"],
+      "properties": {
+        "id": { "type": "string", "minLength": 1 },
+        "status": { "$ref": "#/$defs/status" },
+        "evidence": {}
+      }
+    },
+    "artifact": {
+      "type": "object",
+      "required": ["id", "actual_sha256", "hash_valid", "secret_free"],
+      "properties": {
+        "id": { "type": "string", "minLength": 1 },
+        "assignment_id": { "type": ["string", "null"] },
+        "media_type": { "type": ["string", "null"] },
+        "declared_sha256": { "type": ["string", "null"], "pattern": "^[a-f0-9]{64}$" },
+        "actual_sha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
+        "hash_valid": { "type": "boolean" },
+        "secret_free": { "type": "boolean" },
+        "content_json": {},
+        "content_excerpt": { "type": ["string", "null"] }
+      }
+    },
+    "scenario": {
+      "type": "object",
+      "required": ["scenario_id", "status", "attempted", "failure_attribution", "checks"],
+      "properties": {
+        "scenario_id": { "enum": ["live_document", "live_git_worktree", "slack_real", "desktop_390px", "ios_physical", "android_physical"] },
+        "status": { "$ref": "#/$defs/status" },
+        "attempted": { "type": "boolean" },
+        "environment": { "enum": ["live_dsh", "slack_real", "desktop_390px", "ios_physical", "android_physical", "external"] },
+        "device_class": { "enum": ["physical", "desktop_viewport", "simulator"] },
+        "not_run_reason": { "type": ["string", "null"] },
+        "failure_attribution": { "type": "array", "items": { "$ref": "#/$defs/attribution" }, "uniqueItems": true },
+        "checks": { "type": "array", "items": { "$ref": "#/$defs/check" } },
+        "ticket_ids": { "type": "array", "items": { "type": "string" } },
+        "artifacts": { "type": "array", "items": { "$ref": "#/$defs/artifact" } },
+        "planner": { "type": "object" },
+        "diff": { "type": "object" },
+        "test": { "type": "object" },
+        "cancel": { "type": "object" },
+        "restart": { "type": "object" },
+        "slack": {
+          "type": "object",
+          "description": "Use hashes for private Slack IDs. Raw secrets, response_url and private message text are outside result.json."
+        },
+        "mobile": {
+          "type": "object",
+          "required": ["device_class", "platform"],
+          "properties": {
+            "device_class": { "const": "physical" },
+            "platform": { "enum": ["ios", "android"] },
+            "device_id_sha256": { "type": ["string", "null"], "pattern": "^[a-f0-9]{64}$" },
+            "os_version": { "type": ["string", "null"] },
+            "browser": { "type": ["string", "null"] },
+            "browser_version": { "type": ["string", "null"] },
+            "same_ticket_id": { "type": ["string", "null"] }
+          }
+        },
+        "error": { "type": "object" }
+      },
+      "allOf": [
+        {
+          "if": { "properties": { "status": { "const": "PASS" } }, "required": ["status"] },
+          "then": {
+            "properties": {
+              "attempted": { "const": true },
+              "failure_attribution": { "maxItems": 0 }
+            }
+          }
+        },
+        {
+          "if": { "properties": { "status": { "const": "NOT_RUN" } }, "required": ["status"] },
+          "then": {
+            "properties": { "attempted": { "const": false } },
+            "required": ["not_run_reason"]
+          }
+        }
+      ]
+    }
+  }
+}

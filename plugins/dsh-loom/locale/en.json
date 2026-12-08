@@ -1,6 +1,6 @@
 {
   "meta": {
-    "title": "Loom local node",
-    "description": "An experimental Host-only node scaffold for explicitly configured isolated Loom coordinators. A temporary fixture verified actual DSH Agent sessions, scoped tools/file effects, source-linked child Agents and one zero-network text adapter. Default-off and unsupported; no token is bundled, no current Profile is changed, and this is not proof of live LLM quality, remote deployment, arbitrary Harnesses or unrestricted execution."
+    "title": "Loom DSH node",
+    "description": "Connect DSH outbound to Loom Concierge for authorized Agent and bounded file tasks. Open the package in Plugins and use its Connect to Loom section: enter the center origin and one-time enrollment code from Loom Devices, enable the Worker and save. Directories, execution mode and Session identity are under Advanced settings, with practical defaults for a first connection. No separate DSH global configuration-file edit is needed. After registration, bind the Worker in Loom Projects, create a minimum Grant in Permissions, then submit work. Switching off the bundle stops the plugin; disabling the Worker stops future registration and polling, not a cancellation or completion receipt."
   }
 }

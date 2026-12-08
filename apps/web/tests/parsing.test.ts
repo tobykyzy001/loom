@@ -33,6 +33,43 @@ describe('bounded display response parsing', () => {
     expect(ticket.reports?.map(report => report.status)).toEqual(['cancelled', 'unknown'])
   })
 
+  it('preserves exact version, budget and usage projections while accepting legacy missing fields', () => {
+    const legacy = ticketFrom({ id: 'legacy', status: 'succeeded' })
+    expect(legacy).not.toHaveProperty('version')
+    expect(legacy).not.toHaveProperty('budget')
+    expect(legacy).not.toHaveProperty('usage')
+    const projected = ticketFrom({
+      id: 'budgeted', status: 'budget_exceeded', version: 7,
+      budget: { max_tokens_per_ticket: 100000, max_cost_per_ticket: '0.100001', max_daily_cost: '20.00', max_tool_turns: 100, max_retries: 0 },
+      usage: { tokens: 1250, input_tokens: 1000, output_tokens: 250, tool_turns: 3, retries: 0, cost_usd: '0.000000', cost_source: 'estimated', daily_cost_usd:null },
+    })
+    expect(projected.version).toBe(7)
+    expect(projected.budget?.max_cost_per_ticket).toBe('0.100001')
+    expect(projected.budget?.max_retries).toBe(0)
+    expect(projected.usage?.cost_usd).toBe('0.000000')
+    expect(projected.usage).toMatchObject({ tokens: 1250, input_tokens: 1000, output_tokens: 250, cost_source: 'estimated', daily_cost_usd: null })
+    const unknown = ticketFrom({ id: 'unknown-cost', usage: { tokens: 0 } })
+    expect(unknown.usage?.cost_usd).toBeUndefined()
+    expect(unknown.usage?.cost_source).toBeUndefined()
+    expect(ticketFrom({ id: 'null-cost', usage: { cost_usd: null, cost_source: null } }).usage).toEqual({ cost_usd: null, cost_source: null })
+  })
+
+  it.each([
+    ['version',{ version: -1 }], ['version',{ version: 1.5 }],
+    ['budget.max_cost_per_ticket',{ budget: { max_cost_per_ticket: '1e-3' } }],
+    ['budget.max_cost_per_ticket',{ budget: { max_cost_per_ticket: ' 1.00' } }],
+    ['budget.max_retries',{ budget: { max_retries: 21 } }],
+    ['budget.max_tool_turns',{ budget: { max_tool_turns: 0 } }],
+    ['usage.tokens',{ usage: { tokens: -1 } }],
+    ['usage.input_tokens',{ usage: { input_tokens: 1.5 } }],
+    ['usage.cost_usd',{ usage: { cost_usd: 0 } }],
+    ['usage.cost_usd',{ usage: { cost_usd: '0.1234567' } }],
+    ['usage.cost_source',{ usage: { cost_source: 'controller_guess' } }],
+    ['usage.daily_cost_usd',{ usage: { daily_cost_usd: 'unknown' } }],
+  ])('rejects malformed %s rather than defaulting it to zero', (_field, projection) => {
+    expect(() => ticketFrom({ id: 'malformed', status: 'budget_exceeded', ...projection })).toThrow(/projection/)
+  })
+
   it('defaults expansion to collapsed', () => {
     expect(preferencesFrom({}).expanded).toBe(false)
     expect(preferencesFrom({ expanded: true, sender_filter: 'worker-id' }).sender_filter).toBe('worker-id')

@@ -34,6 +34,15 @@ describe('failed-only task retry controls', () => {
     expect(canRetryTicket({ status: 'failed', cancel_requested: true })).toBe(false)
   })
 
+  it('allows an exhausted-budget retry only after a confirmed extension clears the reason', () => {
+    const base = { status: 'budget_exceeded', cancel_requested: false, budget: {}, budget_reason: 'ticket_tokens' as const }
+    expect(canRetryTicket({ ...base, version: 1 })).toBe(false)
+    expect(canRetryTicket({ ...base, version: 2 })).toBe(false)
+    expect(canRetryTicket({ ...base, version: 2, budget_reason: null })).toBe(true)
+    expect(canRetryTicket({ ...base, version: 2, budget_reason: null, cancel_requested: true })).toBe(false)
+    expect(canRetryTicket({ ...base, version: 1, budget_reason: null })).toBe(false)
+  })
+
   it('posts the exact failed-ticket retry only after checking its current identity, then reopens that Ticket', async () => {
     const id = 'failed-ticket'
     const fixture = await setup(async (url, init) => {

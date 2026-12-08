@@ -1,29 +1,45 @@
-// Optional read-only import smoke against installed DSH's shipped Schemastery.
-// Run with the verified Desktop executable and ELECTRON_RUN_AS_NODE=1, never installs/activates.
+// Default-off and failed-update lifecycle with installed DSH's real Cordis.
+// The selected DSH Electron runtime resolves all Host dependencies; no network or Agent is created.
 import assert from 'node:assert/strict'
-import { registerHooks } from 'node:module'
 import { createRequire } from 'node:module'
+import { resolve, join } from 'node:path'
+import { mkdtemp, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
 import { pathToFileURL } from 'node:url'
-import { resolve, dirname } from 'node:path'
+import * as plugin from '../index.js'
+import { LoomNodeConnection } from '../lib/connection-controller.js'
+
 const require = createRequire(resolve(process.env.DSH_INSTALL_DIR, 'package.json'))
-const schemaPackage = dirname(require.resolve('@deepseek-ai/schemastery/package.json'))
-const manifest = require('@deepseek-ai/schemastery/package.json')
-const schemaEntry = require.resolve('@deepseek-ai/schemastery')
-if (!process.versions.electron) throw new Error('This smoke requires ASAR-aware DSH_NODE_EXECUTABLE')
-registerHooks({
-  resolve(specifier, context, nextResolve) {
-    if (specifier === '@deepseek-ai/schemastery') {
-      return { url: pathToFileURL(schemaEntry).href, format: 'commonjs', shortCircuit: true }
-    }
-    return nextResolve(specifier, context)
-  },
-})
-const plugin = await import('../index.js')
-assert.equal(typeof plugin.apply, 'function')
+const load = name => import(pathToFileURL(require.resolve(name)).href)
+const { Context } = await load('@deepseek-ai/cordis')
 const config = plugin.Config({})
-assert.equal(config.enabled, false)
-assert.equal(config.allow_workers, false)
-assert.equal(config.executor, 'unsupported')
-assert.equal(config.max_active_workers, 1)
-await plugin.apply({}, config) // safe default is no context effects, HTTP, registration, DSH creation
-console.log(JSON.stringify({ installed_schema_import: 'PASS', disabled_apply: 'PASS', real_host_mounted: false, installation_performed: false }))
+assert.equal(config.get().enabled, false)
+assert.equal(config.get().allow_workers, false)
+assert.equal(config.get().executor, 'unsupported')
+assert.equal(config.get().base_url, 'http://127.0.0.1:8787')
+assert.equal(config.get().max_active_workers, 1)
+const ctx = new Context()
+for (const name of ['agents', 'sessionPersistence', 'tools', 'llm', 'typert']) ctx.provide(name, {})
+let values = config.get()
+let configValues = { get: () => values }
+const effect = await ctx.plugin(plugin, {})
+const fiber = effect
+try {
+  assert.ok(ctx.loomNodeConnection instanceof LoomNodeConnection)
+  assert.equal((await ctx.loomNodeConnection.getConnectionStatus()).state, 'not_enabled')
+  assert.equal(ctx.reflect.props.loomNodeConnection?.type, 'service')
+  const root = await mkdtemp(join(tmpdir(), 'loom-worker-failure-'))
+  values = { ...values, enabled: true, allow_workers: true, executor: 'local', base_url: 'http://127.0.0.1:1', enrollment_code: '', state_dir: resolve('/'), artifact_dir: join(root, 'artifacts') }
+  fiber.update(values, true)
+  let failure
+  for (let attempt = 0; attempt < 40 && failure?.state !== 'failed'; attempt++) {
+    await new Promise(resolve => setTimeout(resolve, 50))
+    failure = await ctx.loomNodeConnection.getConnectionStatus()
+  }
+  assert.equal(failure.state, 'failed', JSON.stringify(failure))
+  await rm(root, { recursive: true, force: true })
+  console.log(JSON.stringify({ installed_schema_import: 'PASS', disabled_apply: 'PASS', state: 'not_enabled', failed_update_reported: true, real_host_mounted: false, installation_performed: false }))
+} finally {
+  await fiber.dispose()
+  await ctx.fiber.dispose()
+}

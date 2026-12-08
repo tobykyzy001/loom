@@ -57,7 +57,7 @@ class PublicCache {
 function environment(overrides = {}) {
   const bodies = payload()
   const files = new Map(paths.map(path => [path, { bytes: bodies.get(path), path }]))
-  const stores = new Map()
+  const stores = overrides.stores ?? new Map()
   const calls = []
   const open = async name => {
     if (!stores.has(name)) stores.set(name, new PublicCache())
@@ -130,7 +130,15 @@ test('install then verify/copy/read back publishes exact public bytes and URL-bo
   await populateV1(runtime)
   await runtime.install(false)
   const cache = await runtime.open('loom-shell-v2-pending')
-  cache.keys = async () => [new Request(origin + '/assets/app-c.css'), new Request(origin + '/'), new Request(origin + '/assets/app-b.js'), new Request(origin + '/manifest.webmanifest'), new Request(origin + '/favicon.svg')]
+  // Keep the specialized metadata request while deliberately exercising
+  // resource read-back in a different order.
+  const metadataKey = cache.keys.bind(cache)
+  cache.keys = async () => {
+    const keys = await metadataKey()
+    const metadata = keys.filter(request => request.url.endsWith('/.loom-shell-install-receipt'))
+    return [...keys.filter(request => !request.url.endsWith('/.loom-shell-install-receipt') && !request.url.endsWith('/')).reverse(),
+      keys.find(request => request.url.endsWith('/')), ...metadata]
+  }
   await runtime.verifyCandidate(cache, runtime.receipt)
   await runtime.activateShell()
   const rows = await stored(runtime, 'loom-shell-v2')
@@ -144,6 +152,43 @@ test('install then verify/copy/read back publishes exact public bytes and URL-bo
   assert.equal(runtime.self.skipCalls, 1)
   assert.equal(runtime.self.claims, 1)
   assert.equal(await stored(runtime, 'user-unrelated-cache').then(() => true, () => true), true)
+})
+
+test('a worker restart recovers the public receipt from pending CacheStorage without trusting its old global', async () => {
+  const first = environment()
+  await first.install(false)
+  assert.ok(first.receipt)
+  const pending = await first.open('loom-shell-v2-pending')
+  const metadata = await pending.match('/.loom-shell-install-receipt')
+  assert.ok(metadata)
+  assert.equal(metadata.headers.get('x-loom-shell-receipt'), '1')
+  const receipt = JSON.parse(await metadata.text())
+  assert.deepEqual(receipt, first.receipt)
+  assert.equal(JSON.stringify(receipt).includes('Authorization'), false)
+  // Deliberately construct a fresh JS realm/global with the same persistent
+  // CacheStorage. Its installedShellReceipt starts null: only the durable
+  // validated metadata may authorize activation/publication.
+  const restarted = environment({ stores: first.stores })
+  assert.equal(restarted.receipt, null)
+  await restarted.activateShell()
+  const rows = await stored(restarted, 'loom-shell-v2')
+  assert.equal(rows.length, paths.length)
+  assert.equal(restarted.stores.has('loom-shell-v2-pending'), false)
+  assert.equal(restarted.self.claims, 1)
+  assert.equal(restarted.self.skipCalls, 0, 'The restarted worker must not repeat install()')
+  for (const row of rows) assert.deepEqual(row.bytes, payload().get(new URL(row.url).pathname))
+})
+
+test('a pending resource cache without persisted receipt remains outside release authority', async () => {
+  const installed = environment()
+  await installed.install(false)
+  const stagedOnly = environment({ stores: installed.stores, receipt: null })
+  // An unrelated global supplied by test/host code is never used as authority.
+  const pending = await stagedOnly.open('loom-shell-v2-pending')
+  await pending.delete('/.loom-shell-install-receipt')
+  await assert.rejects(stagedOnly.activateShell(), /Missing installed shell receipt/)
+  assert.equal(stagedOnly.self.claims, 0)
+  assert.equal(stagedOnly.stores.has('loom-shell-v2'), false)
 })
 
 test('URL-bound receipt validation rejects swapped or modified asset bodies', async () => {
@@ -256,6 +301,8 @@ test('a stalled public candidate request is aborted within its deadline without 
   })
   await populate('loom-shell-v2', runtime)
   const before = await stored(runtime, 'loom-shell-v2')
+  // Use the actual platform abort timer as an ordinary bounded test; no
+  // worker mutation and no browser mock timer implementation is involved.
   await assert.rejects(runtime.install(false), /timed out/)
   assert.equal(aborted, true)
   await unchanged(runtime, before)

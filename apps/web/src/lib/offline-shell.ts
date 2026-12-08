@@ -9,7 +9,7 @@ export async function prepareOfflineShell(
   if (!workerContainer) return 'unsupported'
 
   try {
-    await workerContainer.register('/sw.js', { scope: '/' })
+    await workerContainer.register('/sw.js', { scope: '/', updateViaCache: 'none' })
     await workerContainer.ready
     return 'ready'
   } catch {

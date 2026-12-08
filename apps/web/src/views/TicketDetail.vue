@@ -1,16 +1,30 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
-import type { ArtifactContent, ArtifactRef, Project, Ticket } from '../api/types'
+import type { ArtifactContent, ArtifactRef, BudgetExtensionConfirmation, Project, Ticket } from '../api/types'
 import CodeArtifactView from '../components/CodeArtifactView.vue'
 import { formatBytes, formatTime, projectName, reportStatusLabel, reportStatusTone, safeJson, statusLabel, statusToneFor as statusTone } from '../lib/format'
 import AppIcon from '../components/AppIcon.vue'
 import EmptyState from '../components/EmptyState.vue'
-import { canRetryTicket } from '../lib/retryControl'
+import BudgetPolicyFields from '../components/BudgetPolicyFields.vue'
+import BudgetSummary from '../components/BudgetSummary.vue'
+import { budgetPolicyDraftFrom, budgetPolicyError, budgetPolicyFromDraft, defaultBudgetPolicyDraft, type BudgetPolicyDraft } from '../lib/budgetPolicy'
+import { budgetExtensionConfirmation, canRetryTicket, canExtendBudget, isTerminalTicketStatus } from '../lib/retryControl'
 
 const props = defineProps<{ ticket: Ticket; projects: Project[]; artifacts: Record<string, ArtifactContent>; busy?: boolean; artifactBusy?: boolean; errors?: Record<string, string>; downloadBusy?: Record<string, boolean> }>()
-const emit = defineEmits<{ cancel: []; retry: []; approve: ['approve' | 'reject', string]; artifact: [artifact: ArtifactRef]; download: [artifact: ArtifactRef]; close: [] }>()
+const emit = defineEmits<{
+  cancel: []
+  retry: []
+  approve: ['approve' | 'reject', string]
+  'extend-budget': [confirmation: BudgetExtensionConfirmation]
+  artifact: [artifact: ArtifactRef]
+  download: [artifact: ArtifactRef]
+  close: []
+}>()
 const approvalReason = ref('')
 const approvalOpen = ref(false)
+const budgetExtensionOpen = ref(false)
+const budgetExtensionReason = ref('')
+const budgetExtensionDraft = ref<BudgetPolicyDraft>(defaultBudgetPolicyDraft())
 const selected = ref<ArtifactRef | null>(null)
 const currentArtifactContent = computed<ArtifactContent | undefined>(() => selected.value ? props.artifacts[selected.value.artifact_id] : undefined)
 const downloadedArtifacts = computed<ArtifactContent[]>(() => {
@@ -33,9 +47,30 @@ const observedArtifact = computed(() => {
   if (!current) return null
   return props.ticket.artifacts?.find(artifact => artifact.artifact_id === current.artifact_id && artifact.ticket_id === props.ticket.id) ?? null
 })
-watch(() => props.ticket.id, () => { selected.value = null; approvalOpen.value = false; approvalReason.value = '' })
+watch(() => props.ticket.id, () => {
+  selected.value = null
+  approvalOpen.value = false
+  approvalReason.value = ''
+  budgetExtensionOpen.value = false
+  budgetExtensionReason.value = ''
+})
 
 function showArtifact(artifact: ArtifactRef) { selected.value = artifact; emit('artifact', artifact) }
+function openBudgetExtension() {
+  budgetExtensionDraft.value = budgetPolicyDraftFrom(props.ticket.budget)
+  budgetExtensionReason.value = ''
+  budgetExtensionOpen.value = true
+}
+function submitBudgetExtension() {
+  if (props.busy || budgetPolicyError(budgetExtensionDraft.value)) return
+  const policy = budgetPolicyFromDraft(budgetExtensionDraft.value)
+  if (!policy) return
+  const confirmation = budgetExtensionConfirmation(props.ticket, policy, budgetExtensionReason.value)
+  if (!confirmation) return
+  emit('extend-budget', confirmation)
+  budgetExtensionOpen.value = false
+  budgetExtensionReason.value = ''
+}
 function requestApprove(decision: 'approve' | 'reject') {
   if (!approvalReason.value.trim()) return
   emit('approve', decision, approvalReason.value.trim())
@@ -51,7 +86,7 @@ function requestApprove(decision: 'approve' | 'reject') {
     <h1>{{ ticket.objective }}</h1>
     <div class="detail-meta"><span><AppIcon name="projects" :size="14" />{{ projectName(projects, ticket.project_id) }}</span><span v-if="ticket.relative_path && ticket.kind !== 'model_text'" class="mono">{{ ticket.relative_path }}</span><span class="muted">第 {{ ticket.attempt }} 次尝试</span></div>
 
-    <div v-if="ticket.cancel_requested && !['cancelled', 'failed'].includes(ticket.status)" class="inline-note neutral-note"><AppIcon name="clock" :size="16" /><span>取消意图已记录。等待执行节点响应，不会强迫任务显示为已取消。</span></div>
+    <div v-if="ticket.cancel_requested && !isTerminalTicketStatus(ticket.status)" class="inline-note neutral-note"><AppIcon name="clock" :size="16" /><span>取消意图已记录。等待执行节点响应，不会强迫任务显示为已取消。</span></div>
 
     <article v-if="ticket.status === 'waiting_approval'" class="approval-card">
       <span class="attention-symbol"><AppIcon name="clock" :size="24" /></span><span class="eyebrow">需要你决定 · 非敏感工作区操作</span><h2>{{ ticket.approval?.summary ?? ticket.approval?.operation ?? '确认本次工作区操作' }}</h2>
@@ -64,11 +99,23 @@ function requestApprove(decision: 'approve' | 'reject') {
     <div v-else-if="ticket.status === 'pending'" class="next-action-card neutral-action"><AppIcon name="clock" :size="20" /><div><h3>等待匹配的执行环境</h3><p>Ticket 已保存。还没有证据表明任务开始执行，也尚未产生交付。</p></div></div>
     <div v-else-if="ticket.status === 'running'" class="next-action-card active-action"><span class="pulse-icon"><AppIcon name="sparkle" :size="21" /></span><div><h3>正在处理这项任务</h3><p>执行状态来自结构化 Report。过程消息可以在右侧按需展开。</p></div></div>
     <div v-else-if="ticket.status === 'reconciling'" class="next-action-card warning-action"><AppIcon name="warning" :size="22" /><div><h3>执行结果未知，需要对账</h3><p>不要假定已经成功。先核对已经发生的副作用；只有明确可重试的失败任务才允许再开一次新 Attempt。</p></div></div>
+    <div v-else-if="ticket.status === 'budget_exceeded'" class="next-action-card warning-action budget-exceeded-card"><AppIcon name="warning" :size="22" /><div><h3>预算已用尽，任务已停止</h3><p><code>budget_exceeded</code> 是独立终态，不是执行失败、用户取消或待对账。已完成步骤、Artifact 与用量证据保留，不会自动重试。</p><button v-if="canExtendBudget(ticket)" class="button secondary budget-extension-start" :disabled="busy" @click="openBudgetExtension"><AppIcon name="shield" :size="15" />检查并扩展预算</button><p v-else-if="canRetryTicket(ticket)" class="small">预算扩展已确认，任务仍未自动执行。只有点击下方“明确新尝试”才会再次进入正式授权与预算校验。</p><p v-else class="small">当前快照不满足扩展条件，不能发出扩展确认；需要有效的超支原因、预算与 version。请刷新权威 Ticket。</p></div></div>
     <div v-else-if="ticket.status === 'failed'" class="next-action-card danger-action"><AppIcon name="warning" :size="22" /><div><h3>这项任务未能完成</h3><p>失败报告与已产生的证据都会保留，不会被成功消息覆盖。</p></div></div>
     <div v-else-if="ticket.status === 'cancelled'" class="next-action-card neutral-action"><AppIcon name="check" :size="21" /><div><h3>任务已取消</h3><p>取消意图和已有的执行证据仍然保留。</p></div></div>
     <div v-else-if="ticket.status === 'succeeded'" class="next-action-card success-action"><AppIcon name="check" :size="21" /><div><h3>收到成功报告</h3><p>{{ ticket.artifacts?.length ? '请检查交付内容与生成证据。' : '任务已收到成功状态；尚无可用 Artifact，报告可能只包含文本证据。' }}</p></div></div>
     <div v-if="errors?.['ticket-write']" class="inline-note danger-note" role="alert">{{ errors['ticket-write'] }}</div>
     <div class="detail-actions"><button class="button secondary" @click="emit('close')"><AppIcon name="plus" :size="15" />新的任务</button><div class="button-row"><button v-if="['running', 'pending', 'waiting_approval', 'reconciling'].includes(ticket.status)" class="button secondary" :disabled="busy || ticket.cancel_requested" @click="emit('cancel')"><AppIcon name="close" :size="15" />取消任务</button><button v-if="canRetryTicket(ticket)" class="button secondary" :disabled="busy" @click="emit('retry')"><AppIcon name="refresh" :size="15" />明确新尝试</button><button v-else-if="ticket.status === 'reconciling'" class="button secondary" title="先核对已有副作用，不能重试或创建另一份执行" disabled><AppIcon name="warning" :size="15" />先处理对账</button></div></div>
+
+    <BudgetSummary :budget="ticket.budget" :usage="ticket.usage" />
+
+    <section v-if="ticket.status === 'budget_exceeded' && budgetExtensionOpen" class="budget-extension-form" aria-labelledby="budget-extension-heading">
+      <span class="eyebrow">EXPLICIT BUDGET EXTENSION</span><h2 id="budget-extension-heading">确认新的预算上限</h2>
+      <p>当前 Ticket version：<code>{{ ticket.version }}</code>。此确认只追加预算与审计，不改变原 Grant，也不会自动开始新 Attempt。</p>
+      <BudgetPolicyFields v-model="budgetExtensionDraft" :enabled="true" :allow-disable="false" id-prefix="extend-ticket-budget" :disabled="busy" />
+      <div class="field"><label for="budget-extension-reason">扩展理由 <span class="muted">必填，最多 1000 字符，写入审计</span></label><textarea id="budget-extension-reason" v-model="budgetExtensionReason" rows="2" maxlength="1000" placeholder="例如：已核对当前用量与交付，仅为本 Ticket 增加至以下上限。" /></div>
+      <p v-if="budgetPolicyError(budgetExtensionDraft)" class="form-error" role="alert">{{ budgetPolicyError(budgetExtensionDraft) }}</p>
+      <div class="button-row"><button class="button secondary" :disabled="busy" @click="budgetExtensionOpen = false">返回检查</button><button class="button primary" :disabled="busy || !budgetExtensionReason.trim() || !!budgetPolicyError(budgetExtensionDraft)" @click="submitBudgetExtension"><AppIcon name="shield" :size="15" />确认扩展预算（不自动重试）</button></div>
+    </section>
 
     <section class="deliverables">
       <div class="section-heading"><h2>交付产物 <span class="count-pill">{{ ticket.artifacts?.length ?? 0 }}</span></h2><span class="tiny muted">AUTHORIZED ARTIFACTS</span></div>
@@ -109,6 +156,12 @@ function requestApprove(decision: 'approve' | 'reject') {
 </template>
 
 <style scoped>
+.budget-exceeded-card > div { min-width: 0; }
+.budget-extension-start { margin-top: 14px; }
+.budget-extension-form { border: 1px solid #e5d7bd; border-radius: 10px; background: #fffaf2; padding: 18px; margin-top: 20px; }
+.budget-extension-form h2 { font-size: 16px; margin-top: 6px; }
+.budget-extension-form > p { font-size: 11px; color: var(--muted); margin-top: 9px; }
+.budget-extension-form .button-row { justify-content: flex-end; margin-top: 15px; }
 .observation-facts { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px 20px; margin: 18px 0 0; }
 .observation-facts > div, .observed-artifact > div { display: grid; grid-template-columns: 92px minmax(0, 1fr); gap: 10px; font-size: 11px; line-height: 1.8; }
 .observation-facts dt, .observed-artifact dt { color: var(--muted); }

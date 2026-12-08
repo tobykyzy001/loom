@@ -214,15 +214,13 @@ try {
   const absentSignedFile = join(root, 'no-such-binding-config.json')
   const readonlyFailure = await processRun(binary, ['start', '--coordinator', policy.endpoint,
     '--state-dir', readonlyState, '--artifact-dir', artifactsDir,
-    '--project-root', `fixture=${inputDir}`, '--bindings-file', absentSignedFile, '--once',
+    '--bindings-file', absentSignedFile, '--once',
     '--enrollment-code', 'invalid-not-an-enrollment'], { timeoutMs: 10000 })
   assert.notEqual(readonlyFailure.code, 0, readonlyFailure.output)
   assert.equal(policy.records.length, 0, 'invalid signed-input access must not reach any coordinator endpoint')
   await assert.rejects(() => access(join(readonlyState, 'identity.json')), (error) => error.code === 'ENOENT', 'the unreadable binding input must not create an identity')
   logCheck('a missing signed binding input cannot implicitly generate a Node identity', { identity_created: false, coherently_valid_binding: false, coordinator_registration_attempted: false })
   const bindingState = await privateDir(join(root, 'signed-binding-state'), 0o700)
-  const distinctCliRoot = await privateDir(join(root, 'distinct-cli-project'), 0o700)
-  await writeFile(join(distinctCliRoot, 'input.txt'), 'An independent root for the explicit CLI mapping.\n', { mode: 0o600, flag: 'wx' })
   const originalBind = await processRun(binary, ['bind', '--state-dir', bindingState, '--project-root', `fixture=${inputDir}`], { timeoutMs: 10000 })
   assert.equal(originalBind.code, 0, originalBind.output)
   const bindingFile = JSON.parse(originalBind.output.trim()).binding_file
@@ -231,7 +229,7 @@ try {
   const previousPolicyRequests = policy.records.length
   const signedReadFailure = await processRun(binary, ['start', '--coordinator', policy.endpoint,
     '--state-dir', bindingState, '--artifact-dir', artifactsDir,
-    '--project-root', `secondary=${distinctCliRoot}`, '--bindings-file', bindingFile, '--once',
+    '--bindings-file', bindingFile, '--once',
     '--enrollment-code', 'invalid-not-an-enrollment'], { timeoutMs: 10000 })
   assert.notEqual(signedReadFailure.code, 0, signedReadFailure.output)
   assert.equal(sha256(await readFile(join(bindingState, 'identity.json'))), sha256(beforeSignedRead))

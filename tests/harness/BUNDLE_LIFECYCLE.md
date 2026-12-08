@@ -1,8 +1,18 @@
 # Real DSH bundle lifecycle in an isolated profile
 
+## 2026-11-28 current composition
+
+The installed DSH `0.2.2-rc.5` loads the shipped Typert Registry, Remote access policy and Gateway as formal Remote services. SDK-minimal fixture activation uses `fixtures/typert-runtime`; this composition-only package owns no identity, Grant, model provider or Worker behavior. Desktop already owns its normal composition and is never modified by these runners. The actual isolated SDK startup verifies the disabled Worker log rather than treating an inactive, pending plugin or a zero exit code as successful default-off activation. No primary Loom behavior is supplied by the composition package.
+
+## Earlier lifecycle records
+
+The source package is `@loom/dsh-loom@0.2.0`. The lifecycle fixture's metadata-only upgrade probe uses `0.2.1`; both package manifest identity assertions are exact, and `plugin why` is resolved successfully without depending on its older text output. The local `file:` remove/add operations omit the fixture's unused explicit store override so pnpm keeps the store selected by the initial link installation.
+
+The runner separately validates the user-facing README through the package preflight and the active DSH schema/default-off smoke. The real DSH GUI also renders `plugins.bundle.config`: the basic URL and pairing code, with directories, Agent Session and execution choice under Advanced settings. A real browser save updates the center URL without enabling a Worker or creating a Grant. The current `node tests/harness/real-bundle-lifecycle.mjs` completed with `overall: PASS`: actual `0.2.0` installation, disabled workers, `0.2.1` update and SDK restart, followed by rejection of new work under the same still-revoked support Grant. See the current report. A removed legacy `worker.js` is no longer referenced or packaged. The older report below is retained as historical evidence for the package versions named there, not relabelled as this new run.
+
 ## Purpose and boundary
 
-`real-bundle-lifecycle.mjs` exercises the installed **DeepSeek Harness 0.2.2-rc.3** through the actual CLI and SDK interfaces under an owned temporary `DSH_HOME`; the only selected profile is `loom-local-fixture`. It is not a bundle preflight and not a simulator of a DSH process.
+`real-bundle-lifecycle.mjs` exercises the installed **DeepSeek Harness 0.2.2-rc.5** through the actual CLI and SDK interfaces under an owned temporary `DSH_HOME`; the only selected profile is `loom-local-fixture`. It is not a bundle preflight and not a simulator of a DSH process.
 
 No `plugin_manager` action, Desktop state, existing credentials or user project is used. No Agent task, provider inference, billed model use or external web request is performed. The SDK `initialize` handshake using `deepseek-official`/`deepseek-flash` is only a model selection/adapter-generation check, not a claim of model provider availability or authority.
 

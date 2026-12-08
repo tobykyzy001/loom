@@ -32,13 +32,21 @@ const observation: ModelCatalogObservation = {
 const good: ModelInventoryData = { schema: 'loom.model-inventory.v1', revision: 1, models: [model], observations: [observation], policy, policy_code: 'observed_only_not_activation' }
 
 describe('strict, controller-signed model inventory observation reader', () => {
-  it('accepts only the current text stub catalog and rejects foreign providers, modalities and execution flags', () => {
+  it('accepts bounded observed public routes while rejecting unsafe selectors, modalities and execution flags', () => {
     const result = parseModelInventory(good)
     expect(result?.models).toHaveLength(1)
     expect(result?.observations[0].permission_granted).toBe(false)
     expect(result?.models[0].context_window).toBe(131072)
     expect(result?.models[0].activated).toBe(false)
     expect(result?.models[0].prepared_call_observed).toBe(true)
+    const live = structuredClone(good)
+    for (const row of [live.models[0], live.observations[0].models[0]]) {
+      row.provider = 'deepseek-official'
+      row.model = 'deepseek-v4-flash'
+    }
+    live.observations[0].findings[0].provider = 'deepseek-official'
+    live.observations[0].findings[0].model = 'deepseek-v4-flash'
+    expect(parseModelInventory(live)?.models[0]).toMatchObject({ provider: 'deepseek-official', model: 'deepseek-v4-flash', executable: false })
     const altered = (change: (model: CatalogModel) => void): ModelInventoryData => {
       const value = structuredClone(good)
       change(value.models[0])
@@ -46,7 +54,8 @@ describe('strict, controller-signed model inventory observation reader', () => {
     }
     const invalidPayloads: unknown[] = [
       altered(row => { row.generation_observed = true as false }),
-      altered(row => { row.provider = 'deepseek' }),
+      altered(row => { row.provider = 'token-provider' }),
+      altered(row => { row.model = '../deepseek' }),
       altered(row => { row.input_modalities = ['text', 'image'] as unknown as ['text'] }),
       altered(row => { row.worker_id = 'shadow-worker' }),
       { ...good, policy: { ...policy, install: true } },

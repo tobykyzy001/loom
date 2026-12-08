@@ -1,13 +1,29 @@
 import { assertIdentifier, assertObject, assertString, sha256 } from './util.js'
 const states = new Set(['online', 'busy', 'degraded'])
-export const CAPABILITIES = Object.freeze(['read_summary', 'edit_file', 'model_descriptor'])
-const operations = new Set(CAPABILITIES)
+export const FILE_WORK_KINDS = Object.freeze(['read_summary', 'edit_file', 'model_descriptor'])
+export const CAPABILITIES = Object.freeze([
+  Object.freeze({ ticket_kind: 'model_descriptor', permission: 'read' }),
+  Object.freeze({ ticket_kind: 'read_summary', permission: 'read' }),
+  Object.freeze({ ticket_kind: 'edit_file', permission: 'write' }),
+])
+const operations = new Set(FILE_WORK_KINDS)
+const nonFileKinds = new Set(['model_text', 'dsh_agent_turn', 'credential_ref'])
 const credentialActions = Object.freeze({ inspect: 'credential_inspect', revoke: 'credential_revoke' })
 // DSH allows lowercase ASCII lowercase alphanumeric / hyphen ids. Rust derives
 // a 24-hex-byte namespace suffix; the initial fixture documents the same rule.
 const credentialKeyPattern = /^refid-[a-z0-9][a-z0-9-]{0,111}$/
 function credentialError(code, message) {
   const error = new Error(message); error.code = code; return error
+}
+/** Convert wire capabilities without changing the underlying Grant operations. */
+export function wireCapabilities(values) {
+  return values.map((value) => {
+    const kind = typeof value === 'string' ? value : value?.kind || value?.ticket_kind
+    if (kind === 'model_text') return { ticket_kind: 'model_text', permission: 'invoke_text' }
+    if (kind === 'edit_file') return { ticket_kind: 'edit_file', permission: 'write' }
+    if (FILE_WORK_KINDS.includes(kind) || kind === 'dsh_agent_turn') return { ticket_kind: kind, permission: 'read' }
+    return value
+  })
 }
 /** A controller-bound record name, not an arbitrary Host credential namespace. */
 export function validateCredentialAssignment(assignment, grant, identity, options = {}) {
@@ -105,6 +121,7 @@ function validateRevocationProof(assignment, reference) {
     || !/^[a-f0-9]{64}$/.test(expected.source_sha256) || expected.source_sha256 !== proof.copy_sha256
     || expected.source_reference_id !== proof.present_proof?.reference_id
     || proof.present_proof?.schema !== 'loom.credential-reference.v1'
+    || proof.present_proof?.schema !== 'loom.credential-reference.v1'
     || !/^[A-Za-z0-9][A-Za-z0-9._:-]{0,253}$/.test(proof.present_proof?.id || '')
     || proof.present_proof?.binding_digest !== reference.binding_digest
     || proof.present_proof?.expect_present !== false
@@ -149,10 +166,13 @@ export function validateAssignment(assignment, grant, identity, { now = Date.now
   if (typeof expected !== 'string' || typeof suppliedDigest !== 'string' || expected !== suppliedDigest) {
     throw new Error('No verifiable center-issued Grant digest')
   }
-  if (forCancellation && !['read_summary', 'edit_file', 'model_descriptor'].includes(assignment.kind)) {
+  if (forCancellation && !operations.has(assignment.kind)) {
     throw new Error('Pre-start cancellation of this kind needs separate authority validation and is not claimed here')
   }
-  if (!operations.has(assignment.kind) && !['model_text', 'model_descriptor', 'credential_ref'].includes(assignment.kind)) throw new Error('Unsupported assignment kind')
+  if (!operations.has(assignment.kind) && !nonFileKinds.has(assignment.kind)) throw new Error('Unsupported assignment kind')
+  if (assignment.kind === 'model_descriptor' && assignment.relative_path !== 'model.json') {
+    throw new Error('model_descriptor requires an explicit model.json read target')
+  }
   const allowed = Array.isArray(grant.operations) ? grant.operations : (Array.isArray(grant.capabilities) ? grant.capabilities : [])
   const permission = assignment.kind === 'edit_file' ? 'write' : assignment.kind === 'model_text' ? 'invoke_text' : 'read'
   if (assignment.kind !== 'credential_ref' && !allowed.includes(assignment.kind) && !allowed.includes(permission)) throw new Error('Grant does not authorize assignment kind')
@@ -161,22 +181,32 @@ export function validateAssignment(assignment, grant, identity, { now = Date.now
     if (!identity.installation_id || assignment.installation_id !== identity.installation_id) throw new Error('Credential work requires the exact enrolled Installation')
     // A credential reference is non-file work. It never inherits a ProjectRoot,
     // generic read permission, provider invocation, or an Agent Session.
-  } else if (assignment.kind === 'model_text') {
+  } else if (['model_text', 'dsh_agent_turn'].includes(assignment.kind)) {
     if (assignment.worker_id !== grant.worker_id || !identity.installation_id
-      || assignment.installation_id !== identity.installation_id) throw new Error('Text invocation requires the exact enrolled Worker/Installation')
+      || assignment.installation_id !== identity.installation_id) throw new Error('Agent or text invocation requires the exact enrolled Worker/Installation')
     // Text-only work has no file path or implicit ProjectRoot authority. The
     // separately validated placement binding, not project_root, scopes it.
-  } else if (['read_summary', 'edit_file', 'model_descriptor'].includes(assignment.kind)) {
+  } else if (operations.has(assignment.kind)) {
     if (typeof grant.project_root !== 'string' || !grant.project_root) throw new Error('File work requires the exact current ProjectBinding root')
     if (typeof assignment.relative_path !== 'string' || !assignment.relative_path) throw new Error('File work requires an explicit relative path')
+    if (grant.node_id && grant.node_id !== 'auto' && grant.node_id !== assignment.node_id) throw new Error('Grant belongs to another node')
+    if (grant.installation_id && grant.installation_id !== '*' && grant.installation_id !== identity.installation_id) throw new Error('Grant belongs to a different installation')
+    if (grant.worker_id && grant.worker_id !== assignment.worker_id) throw new Error('Grant worker scope mismatch')
   }
   if (!forCancellation && grant.expires_at && Date.parse(grant.expires_at) <= now) throw new Error('Grant is expired')
   return { ...assignment, grant_id: gid, ... (!assignment.grant_digest ? { grant_digest: expected } : {}) }
 }
 export function envelope(identity, requestId) {
   const source = identity.identity || identity
-  return { protocol: 'loom.node.v1', node_id: source.node_id || source.data?.node_id,
-    installation_id: source.installation_id || source.data?.installation_id, request_id: requestId }
+  const nodeId = identity.nodeId || source.node_id || source.nodeId || source.data?.node_id
+  const installationId = (source === identity ? identity.installationId : undefined) || source.installation_id || source.installationId || source.data?.installation_id
+  if (source.node_id !== undefined && source.installation_id !== undefined) {
+    return { protocol: 'loom.node.v1', node_id: source.node_id, installation_id: source.installation_id, request_id: requestId }
+  }
+  if (typeof nodeId !== 'string' || !/^[a-f0-9]{64}$/.test(nodeId) || typeof installationId !== 'string' || !installationId) {
+    throw new TypeError('Node envelope requires an enrolled persistent node identity')
+  }
+  return { protocol: 'loom.node.v1', node_id: nodeId, installation_id: installationId, request_id: requestId }
 }
 export function nonNegative(value, name, max = 3600) {
   if (!Number.isSafeInteger(value) || value < 0 || value > max) throw new TypeError(`${name} must be an integer from 0 to ${max}`)

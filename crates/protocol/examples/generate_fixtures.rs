@@ -211,6 +211,8 @@ fn main() {
         grant_digest: grant_digest.clone(),
         status: ReportStatus::Succeeded,
         summary: "Synthetic contract fixture completed".into(),
+        usage: None,
+        budget_reason: None,
         session: assignment.session.clone(),
         artifacts: vec![artifact.clone()],
         effects: vec![Effect {
@@ -324,6 +326,8 @@ fn fixture_report(assignment: &Assignment, grant_digest: GrantDigest) -> Report 
         grant_digest,
         status: ReportStatus::Running,
         summary: "Synthetic fixture".into(),
+        usage: None,
+        budget_reason: None,
         session: assignment.session.clone(),
         artifacts: vec![],
         effects: vec![Effect {

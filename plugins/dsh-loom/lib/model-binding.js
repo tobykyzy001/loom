@@ -9,6 +9,7 @@ const BINDING_FIELDS = Object.freeze([
 const REQUEST_FIELDS = Object.freeze(['schema', 'objective', 'provider', 'model', 'model_binding'])
 const HEX_256 = /^[a-f0-9]{64}$/
 const IDENTIFIER = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,253}$/
+const MODEL_SELECTOR = /^[a-z0-9][a-z0-9._:-]{0,159}$/
 const PERSISTED_GRANT_FIELDS = Object.freeze([
   'id', 'project_id', 'node_id', 'worker_id', 'installation_id', 'operations',
   'version', 'revoked_at', 'digest', 'created_at', 'project_binding_id', 'expires_at',
@@ -62,9 +63,10 @@ export function loadTextRequest(assignment) {
   if (request.schema !== 'loom.model-text.v1') throw new Error('Unsupported model_text content schema')
   if (typeof request.objective !== 'string' || request.objective.length === 0 || request.objective.length > 16_000
     || request.objective !== assignment.objective) throw new Error('model_text objective is absent, unbounded, or differs from the Assignment')
-  if (request.provider !== 'loom-stub' || request.model !== 'loom-stub-v1'
+  if (!MODEL_SELECTOR.test(request.provider) || !MODEL_SELECTOR.test(request.model)
+    || ['token', 'secret', 'api_key', 'password', 'credential'].some(part => request.provider.includes(part) || request.model.includes(part))
     || assignment.provider !== request.provider || assignment.model !== request.model) {
-    throw new Error('model_text must select the exact scoped fixture provider/model')
+    throw new Error('model_text requires one bounded provider/model matching its immutable Assignment')
   }
   // poll may expose the already parsed binding. Both forms must be byte-for-byte
   // equivalent as JSON values, never competing sources of model authority.

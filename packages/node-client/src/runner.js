@@ -4,19 +4,85 @@ import { LoomHttpClient } from './http.js'
 import { LoomNodeClient } from './client.js'
 import { NodeIdentity } from './identity.js'
 import { NodeState } from './state.js'
-import { CAPABILITIES, envelope, validateAssignment } from './validation.js'
+import { CAPABILITIES, FILE_WORK_KINDS, envelope, validateAssignment, wireCapabilities } from './validation.js'
 import { ControlledFileExecutor } from './executor.js'
 import { canonical, sha256, requireIsolatedRoot } from './util.js'
 import { admissionFence, cancellationFence, optionalNodeAckError, rejectionFingerprint, rejectionInputDigest, sameAuthorizedAssignment } from './admission.js'
 
+export { wireCapabilities }
+
+const localStrategy = Object.freeze({
+  transformCapabilities: values => values,
+  completionErrorStrategy: 'failed',
+  harnessKind: 'local-fixture',
+  inventorySource: 'explicit_local_node_configuration',
+})
+const dshStrategy = Object.freeze({
+  ...localStrategy,
+  transformCapabilities: wireCapabilities,
+  completionErrorStrategy: 'observed',
+  reportArtifactMetadata: false,
+  harnessKind: 'dsh-host',
+  inventorySource: null,
+})
+export const RUNNER_STRATEGIES = Object.freeze({ local: localStrategy, dsh: dshStrategy })
+function suppliedStrategy(value) {
+  if (value === undefined || value === null) return localStrategy
+  if (typeof value === 'string') {
+    const selected = RUNNER_STRATEGIES[value]
+    if (!selected) throw new TypeError(`Unknown LocalNodeRunner strategy: ${value}`)
+    return selected
+  }
+  if (typeof value !== 'object' || Array.isArray(value)) throw new TypeError('Runner strategy must be local, dsh, or an explicit strategy object')
+  return value
+}
+function own(object, key) { return Object.hasOwn(object, key) }
+
+/** Shared admission, persistence, root fences and reporting for native harnesses. */
 export class LocalNodeRunner {
-  constructor(options) {
-    this.options = options
+  constructor(options = {}) {
+    this.options = { ...options }
+    this.registration = options.registration || {}
+    this.strategy = { ...localStrategy, ...suppliedStrategy(options.strategy) }
     this.stopped = false
     this.lastAssignmentId = null
     this.active = new Map()
     this.activeAssignments = new Map()
-    this.capabilities = CAPABILITIES
+    this.capabilities = options.capabilities || CAPABILITIES
+    this.executors = new Map()
+    if (options.executors && (!Array.isArray(options.executors) || options.executors.some(entry => typeof entry?.kind !== 'string'))) {
+      throw new TypeError('Runner executors must be an array of bounded {kind, execute} adapters')
+    }
+    for (const executor of options.executors || []) {
+      if (this.executors.has(executor.kind) || typeof executor.execute !== 'function') throw new TypeError('Runner executor kind must be unique and executable')
+      this.executors.set(executor.kind, executor)
+    }
+  }
+  get projectRoots() {
+    if (own(this.options, 'projectRoots')) return this.options.projectRoots
+    if (this.options.registration) return this.options.registration.project_roots
+    // Legacy direct runners may provide only a Grant; enrolled factory callers supply
+    // an explicit registration mapping evaluated before ordinary file executeAssignment.
+    return undefined
+  }
+  registerExecutor(kind, executor) {
+    if (typeof kind !== 'string' || !kind || this.executors.has(kind) || typeof executor?.execute !== 'function') {
+      throw new TypeError('Executor registration needs a unique kind and execute function')
+    }
+    this.executors.set(kind, { ...executor, kind })
+  }
+  wiredCapabilities(values = this.capabilities) {
+    return this.strategy.transformCapabilities(values)
+  }
+  registrationFacts(capabilities = this.capabilities) {
+    const registration = this.registration || {}
+    const workerId = registration.workerId || 'default'
+    const harnessKind = registration.harnessKind || registration.harness_kind || this.strategy.harnessKind
+    const profileId = registration.profileId || registration.profile_id || 'isolated'
+    return { workers: [{ worker_id: workerId, harness_kind: harnessKind, profile_id: profileId,
+      capabilities: this.wiredCapabilities(capabilities) }],
+      inventory: { project_roots: this.projectRoots || {},
+        ...(this.strategy.inventorySource ? { source: this.strategy.inventorySource } : { harness_kind: harnessKind }) } }
   }
   async start({ enrollmentCode, signal } = {}) {
     const stopped = () => {
@@ -28,27 +94,35 @@ export class LocalNodeRunner {
     if (!enrolled && !enrollmentCode) throw new Error('Persistent node token is missing; an explicit enrollment code is required')
     this.identity = await NodeIdentity.open(this.options.stateDir)
     stopped()
-    this.state = await NodeState.open(this.options.stateDir)
+    this.state = await NodeState.open(this.options.stateDir, { completionErrorStrategy: this.strategy.completionErrorStrategy })
     stopped()
-    this.http = new LoomHttpClient({ baseUrl: this.options.baseUrl, fetch: this.options.fetch })
-    this.client = new LoomNodeClient({ http: this.http, identity: this.identity, state: this.state })
-    this.executor = this.options.executor || new ControlledFileExecutor({ artifactDir: this.options.artifactDir, projectRoots: this.options.projectRoots })
+    this.http = new LoomHttpClient({ baseUrl: this.options.baseUrl, fetch: this.options.fetch,
+      ...(this.options.requestTimeoutMs === undefined ? {} : { timeoutMs: this.options.requestTimeoutMs }) })
+    this.client = new LoomNodeClient({ http: this.http, identity: this.identity, state: this.state,
+      reportArtifactMetadata: this.strategy.reportArtifactMetadata !== false })
+    const roots = this.projectRoots
+    this.executor = this.options.executor || new ControlledFileExecutor({ artifactDir: this.options.artifactDir, projectRoots: roots })
+    for (const [kind, executor] of this.executors) {
+      if (typeof executor.attach === 'function') await executor.attach(this)
+    }
     if (enrollmentCode || !this.identity.token) {
       if (!enrollmentCode) throw new Error('Persistent node token is missing; an explicit enrollment code is required')
       stopped()
-      await this.client.enroll({ enrollmentCode, capabilities: this.capabilities, ...this.options.registration, signal })
+      await this.client.enroll({ enrollmentCode, capabilities: this.wiredCapabilities(),
+        ...this.registration, workerId: this.registration.workerId || 'default',
+        harnessKind: this.registration.harnessKind || this.registration.harness_kind || this.strategy.harnessKind,
+        profileId: this.registration.profileId || this.registration.profile_id || 'isolated', signal })
       stopped()
     }
-    await this.client.heartbeat({ capabilities: this.capabilities,
-      workers: [{ worker_id: this.options.registration?.workerId || 'default' }],
-      inventory: { project_roots: this.options.projectRoots || {}, source: 'explicit_local_node_configuration' }, signal })
+    await this.client.heartbeat({ capabilities: this.wiredCapabilities(), ...this.registrationFacts(), signal })
     stopped()
     return this.identity.public
   }
   /** New coordinator caller; no server-to-node transport or local HTTP listener is needed. */
-  static async create({ stateDir, artifactDir, baseUrl, enrollmentCode, registration, projectRoots, signal, fetch } = {}) {
-    const runner = new LocalNodeRunner({ stateDir: requireIsolatedRoot(stateDir), artifactDir: resolve(artifactDir),
-      baseUrl, registration, projectRoots, fetch })
+  static async create(options = {}) {
+    const { stateDir, artifactDir, enrollmentCode, signal } = options
+    const runner = new LocalNodeRunner({ ...options, stateDir: requireIsolatedRoot(stateDir),
+      artifactDir: resolve(artifactDir) })
     await runner.start({ enrollmentCode, signal })
     return runner
   }
@@ -151,7 +225,14 @@ export class LocalNodeRunner {
         return { status: known.state, assignmentId: assignment.id, duplicate: true,
           ...(await this.report(assignment, known)) }
       }
-      const result = await this.state.once(assignment.id, digest, () => this.executor.execute(assignment, grant))
+      const selected = this.executors.get(assignment.kind)
+      const execute = () => selected ? selected.execute(assignment, grant, { runner: this, signal: controller.signal })
+        : this.executor.execute(assignment, grant)
+      let result
+      try { result = await this.state.once(assignment.id, digest, execute) } catch (error) {
+        if (error.fenced) return this.rejectAssignment(assignment, error.message)
+        throw error
+      }
       if (controller.signal.aborted && result.state === 'succeeded') {
         // The operation may already have had its effect: Unknown Outcome != Failed.
         result.state = 'unknown'; result.summary = 'Cancellation raced with a completed effect; reconciliation is required.'
@@ -201,7 +282,8 @@ export class LocalNodeRunner {
     return this.state.data.assignments[assignment.id]
   }
   async assertApprovedRoot(assignment, grant) {
-    const mapping = this.options.projectRoots?.[assignment.project_id]
+    if (!FILE_WORK_KINDS.includes(assignment.kind) || this.projectRoots === undefined) return
+    const mapping = this.projectRoots?.[assignment.project_id]
     if (!mapping) throw new Error('No locally configured ProjectId-to-root mapping; refusing to execute')
     if (resolve(grant.project_root || grant.root || '') !== resolve(mapping)) throw new Error('Center Grant root does not match this node\'s exact approved local project mapping')
     const [approved, configured] = await Promise.all([realpath(grant.project_root || grant.root), realpath(mapping)])
@@ -211,23 +293,45 @@ export class LocalNodeRunner {
     }
   }
   async report(assignment, result) {
-    let artifacts = Array.isArray(result.artifacts) ? result.artifacts : []
-    let effects = Array.isArray(result.effects) ? result.effects : []
-    if (result.artifact) {
-      await this.client.artifact({ ticketId: assignment.ticket_id, artifactId: result.artifact.artifact_id,
-        assignmentId: assignment.id, leaseEpoch: assignment.lease_epoch,
-        metadata: { ...result.artifact.metadata, artifact_id: result.artifact.artifact_id }, bytes: result.artifact.bytes })
-      artifacts = [...artifacts, { ...result.artifact.metadata, artifact_id: result.artifact.artifact_id }]
+    const effects = Array.isArray(result.effects) ? [...result.effects] : []
+    const uploads = new Map()
+    const legacyArtifacts = []
+    for (const item of Array.isArray(result.artifacts) ? result.artifacts : []) {
+      const artifactId = typeof item === 'string' ? item : item?.artifact_id || item?.id || item?.metadata?.artifact_id
+      if (item && typeof item === 'object' && !Array.isArray(item)
+        && (own(item, 'bytes') || own(item, 'content') || own(item, 'artifact_id') || own(item, 'id'))) {
+        if (artifactId) uploads.set(artifactId, item)
+      } else {
+        // Existing metadata-only references remain on the Report wire without a bogus upload.
+        legacyArtifacts.push(typeof item === 'string' ? item : { ...(item?.metadata || item), artifact_id: artifactId })
+      }
     }
-    if (result.effect) effects = [...effects, result.effect]
+    if (result.artifact) uploads.set(result.artifact.artifact_id, result.artifact)
+    const artifactIds = [...uploads.keys()]
+    for (const [artifactId, upload] of uploads) {
+      const bytes = upload.bytes ?? upload.content
+      if (bytes === undefined || bytes === null) throw new Error(`Artifact ${artifactId} has a reference but no observed byte payload`)
+      // Exactly one authenticated artifact upload per immutable UUID; the Report carries UUID lineage.
+      await this.client.artifact({ ticketId: assignment.ticket_id, artifactId,
+        assignmentId: assignment.id, leaseEpoch: assignment.lease_epoch,
+        metadata: upload.metadata || { artifact_id: artifactId }, bytes })
+    }
+    if (result.effect) effects.push(result.effect)
     if (result.state === 'unknown' && effects.length === 0) {
-      effects.push({ effect_id: `dsh-turn-${assignment.id}`, status: 'unknown', input_digest: result.digest || '', evidence: { description: 'The observed outcome still requires reconciliation; no unobserved file effect is claimed.', ...(result.session_ref ? { session_ref: result.session_ref } : {}) }, artifacts: [] })
+      effects.push({ effect_id: `dsh-turn-${assignment.id}`, status: 'unknown', input_digest: result.digest || '',
+        evidence: { description: 'The observed outcome still requires reconciliation; no unobserved file effect is claimed.',
+          ...(result.session_ref ? { session_ref: result.session_ref } : {}) }, artifacts: [] })
     }
     return this.client.report({ ticketId: assignment.ticket_id, assignmentId: assignment.id, leaseEpoch: assignment.lease_epoch,
       state: result.state, summary: result.summary,
       cancelAcknowledged: result.cancel_acknowledged === true,
+      ...(result.usage === undefined ? {} : { usage: result.usage }),
+      ...(result.budget_reason === undefined ? {} : { budgetReason: result.budget_reason }),
       evidence: [...(result.effect ? [result.effect.evidence] : (result.session_ref ? [result.session_ref] : [])),
-        ...(result.stop_boundary ? [result.stop_boundary] : [])], artifacts, effects })
+        ...(result.stop_boundary ? [result.stop_boundary] : []),
+        ...(result.budget_guard ? [result.budget_guard] : []),
+        ...(result.code ? [{ kind: 'worker_error', code: result.code }] : [])],
+      ...(this.strategy.reportArtifactMetadata === false ? {} : { artifacts: legacyArtifacts }), artifactIds, effects })
   }
   async rejectAssignment(assignment, reason, localStatus = 'fenced') {
     const fingerprint = rejectionFingerprint(assignment)

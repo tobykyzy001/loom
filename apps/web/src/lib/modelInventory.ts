@@ -25,13 +25,20 @@ function rawPolicy(policy: unknown): boolean {
 }
 function validModel(value: unknown, observation: ModelCatalogObservation): value is CatalogModel {
   const row = value as CatalogModel
-  if (!row || typeof row !== 'object' || row.source !== 'host_reported' || row.read_source !== 'authenticated_node_heartbeat' || row.provider !== 'loom-stub' || row.model !== 'loom-stub-v1' || typeof row.id !== 'string' || !Array.isArray(row.input_modalities)) return false
-  if (observation.worker_id && (row.node_id !== observation.node_id || row.installation_id !== observation.installation_id || row.worker_id !== observation.worker_id)) return false
-  return row.id.startsWith('catalog:') && safeIdentity.test(row.id.slice(8)) && safeName.test(row.provider) && safeName.test(row.model) &&
-    identity(row.node_id) && identity(row.installation_id) && identity(row.worker_id) && modelReplayTime(row.observed_at) &&
-    row.catalogued === true && row.prepared_call_observed === true && row.generation_observed === false && row.activated === false && row.allowed === false && row.executable === false &&
-    row.controller_matches === true && row.input_modalities.length === 1 && row.input_modalities[0] === 'text' && (row.freshness === 'fresh' || row.freshness === 'stale') &&
-    (row.resource_state === 'adapter_observed' || row.resource_state === 'unavailable') && (row.context_window === undefined || (Number.isSafeInteger(row.context_window) && row.context_window > 0 && row.context_window <= 1_048_576))
+  const gates = row && typeof row === 'object' ? {
+    source: row.source === 'host_reported' && row.read_source === 'authenticated_node_heartbeat',
+    types: typeof row.id === 'string' && typeof row.provider === 'string' && typeof row.model === 'string' && Array.isArray(row.input_modalities),
+    selectors: typeof row.provider === 'string' && typeof row.model === 'string' && !/(?:token|secret|api_key|password|credential)/.test(row.provider) && !/(?:token|secret|api_key|password|credential)/.test(row.model) && safeName.test(row.provider) && safeName.test(row.model),
+    scope: !observation.worker_id || (row.node_id === observation.node_id && row.installation_id === observation.installation_id && row.worker_id === observation.worker_id),
+    identity: typeof row.id === 'string' && row.id.startsWith('catalog:') && safeIdentity.test(row.id.slice(8)) && identity(row.node_id) && identity(row.installation_id) && identity(row.worker_id),
+    time: modelReplayTime(row.observed_at),
+    booleans: row.catalogued === true && row.prepared_call_observed === true && row.generation_observed === false && row.activated === false && row.allowed === false && row.executable === false && row.controller_matches === true,
+    modalities: Array.isArray(row.input_modalities) && row.input_modalities.length === 1 && row.input_modalities[0] === 'text',
+    freshness: row.freshness === 'fresh' || row.freshness === 'stale',
+    resource: row.resource_state === 'adapter_observed' || row.resource_state === 'unavailable',
+    context: row.context_window === undefined || (Number.isSafeInteger(row.context_window) && row.context_window > 0 && row.context_window <= 1_048_576),
+  } : {}
+  return Object.values(gates).every(Boolean)
 }
 function validFinding(value: unknown): value is ModelFinding {
   if (!value || typeof value !== 'object' || (value as ModelFinding).state === undefined) return false

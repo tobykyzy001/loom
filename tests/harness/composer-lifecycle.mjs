@@ -140,7 +140,7 @@ async function openTicket(id) {
   await page.locator('.ticket-detail .ticket-id').filter({ hasText: id }).waitFor()
 }
 async function verifySqlRelations(facts, setup, byObjective) {
-  assert.equal(facts.quick_check, 'ok'); assert.equal(facts.schema, 16)
+  assert.equal(facts.quick_check, 'ok'); assert.equal(facts.schema, 17)
   for (const row of facts.relations) {
     assert.equal(row.grant_id, setup.grant.id); assert.equal(row.node_id, setup.node.id); assert.equal(row.installation_id, setup.node.installation_id); assert.equal(row.worker_id, 'default')
     assert.equal(row.assignments.length, 1)

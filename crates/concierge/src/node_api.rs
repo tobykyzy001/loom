@@ -12,6 +12,10 @@ use std::sync::Arc;
 pub(crate) fn routes() -> Router<Arc<api::State>> {
     Router::new()
         .route("/api/v1/nodes/challenge", post(api::challenge))
+        .route(
+            "/api/v1/nodes/enrollment-check",
+            post(api::enrollment_check),
+        )
         .route("/api/v1/nodes/register", post(api::register))
         .route("/api/v1/nodes/heartbeat", post(api::heartbeat))
         .route("/api/v1/nodes/assignments/poll", post(api::poll))
@@ -77,10 +81,11 @@ fn node_identity(
     ))
 }
 async fn reconcile(
+    AppState(state): AppState<Arc<api::State>>,
     headers: HeaderMap,
     Json(body): Json<Value>,
 ) -> Result<Json<Value>, api::ApiError> {
-    let _ = (headers, body);
+    node_identity(&state, &headers, &body)?;
     Err(api::ApiError::new(
         StatusCode::NOT_IMPLEMENTED,
         "host_reconciliation_unavailable",

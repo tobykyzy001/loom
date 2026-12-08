@@ -1,0 +1,12 @@
+# Test composition-only hookup for the formal Host Remote service chain.
+# Loom credentials, node identities and Worker activation remain separately configured.
+- insert:
+    - id: loom-fixture-typert-registry
+      name: '@deepseek-ai/dsh-typert-registry'
+      config: {}
+    - id: loom-fixture-remote-access
+      name: '@deepseek-ai/dsh-api-remote-access'
+      config: {}
+    - id: loom-fixture-typert-gateway
+      name: '@deepseek-ai/dsh-api-gateway'
+      config: {}

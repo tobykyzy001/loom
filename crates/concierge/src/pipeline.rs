@@ -732,7 +732,7 @@ pub fn cancel(store: &Store, id: &str) -> Result<()> {
             if ["running", "cancel_requested", "waiting_approval", "pending"]
                 .contains(&current.as_str())
             {
-                maintenance::cancel(store, ticket)?;
+                let _outcome = maintenance::cancel(store, ticket)?;
                 store.audit(
                     Some(ticket),
                     "client",

@@ -60,14 +60,16 @@ test('real Coordinator config exposes typed capabilities and isolated root decla
   // No network/Host registration in this unit. An exact spawn is replaced at the verified public boundary.
 })
 
-test('selected reviewed DSH host version follows Session evidence; legacy fallback and unknown versions stay bounded', () => {
+test('selected compatible DSH host version follows Session evidence with semantic version bounds', () => {
   const session = { id: 'actual-selected-session', seq: 10 }
   const ctx = { on: () => {} }
   assert.equal(new DshAdapter(ctx, { hostVersion: '0.2.2-rc.5' }).sessionRef(session).host_api, '0.2.2-rc.5')
   assert.equal(new DshAdapter(ctx).sessionRef(session).host_api, '0.2.2-rc.3')
-  assert.equal(supportedDshHostVersion('0.2.2-rc.5'), '0.2.2-rc.5')
-  for (const candidate of ['0.2.2-rc.4', '0.2.3', 'https://private.invalid', '', null, {}]) {
-    assert.throws(() => new DshAdapter(ctx, { hostVersion: candidate }), /unverified DSH host version/)
+  for (const candidate of ['0.2.2-rc.4', '0.2.2-rc.10', '0.2.2', '0.2.3', '0.2.3-alpha.1']) {
+    assert.equal(supportedDshHostVersion(candidate), candidate)
+  }
+  for (const candidate of ['0.2.2-rc.2', '0.3.0-alpha.1', '0.3.0', 'https://private.invalid', '', null, {}]) {
+    assert.throws(() => new DshAdapter(ctx, { hostVersion: candidate }), /Unsupported DSH host version/)
   }
 })
 

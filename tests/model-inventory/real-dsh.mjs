@@ -112,7 +112,7 @@ try {
     actual_node_id: node.id, actual_worker_id: model.worker_id, observation: firstCatalog, model,
     prepare_call_observations: 1, generation_requests: 0, ticket_requests: 0, grant_requests: 0,
     real_paid_llm: 'NOT RUN', live_model_registry: 'NOT IMPLEMENTED', downloads: 'NOT RUN', activation: 'NOT RUN',
-    non_stub_provider_support: 'NOT IMPLEMENTED', node_credentials_persisted: 'isolated temporary state only',
+    non_stub_provider_support: 'PUBLIC ROUTE UNIT TESTED; live provider NOT RUN', node_credentials_persisted: 'isolated temporary state only',
   }, root }
   await writeFile(join(root, 'private', 'model-inventory-result.json'), JSON.stringify(proof, null, 2) + '\n', { mode: 0o600 })
   console.log(JSON.stringify(proof, null, 2))

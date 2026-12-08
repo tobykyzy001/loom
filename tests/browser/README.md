@@ -45,14 +45,14 @@ Loom child 来清理。标准 Playwright path 不执行这段支线。
 - A声明另一root并登记`worker-a`，B声明本项目root并登记`worker-b`；直接以Node token请求管理URL实际被拒401。
 - 用户选择B后的检查步骤尚未发POST，确认框见其安装/worker/root；实际390px与桌面按钮中心hit-test直接命中确认按钮，最后在390px恢复进行真实Playwright pointer确认。原先同级z-index遮罩拦截pointer的问题已专门修复，不能拿keyboard绕开它的旧FAIL充数。
 - B的HTTP request、response、精确SQLite binding与一条`project.binding.approved` audit都有对应公共字段；A原inventory继续保持。随后用**另一次明确授权admin调用**该returned Binding创建read Grant，验证安装/worker/binding及严格`['read']`，而不是宣称已在Access页完整提交Grant UI。
-- 选择A碰到B的项目root时得到实际403 `binding_not_declared_by_host`，错误文案可见，原A表单保留，原有binding/audit数量不变，不自动改为B。选择在A失效后只剩B时的legacy路径，实际POST没有`installation_id`字段，返回与DB都是B。这里的SQL撤销仅为私有negative fixture，不增加按Installation撤权的管理API。
+- 选择A碰到B的项目root时得到实际403 `binding_not_declared_by_host`，错误文案可见，原A表单保留，原有binding/audit数量不变，不自动改为B。选择在A失效后只剩B时的legacy路径，实际POST没有`installation_id`字段，返回与DB都是B。这里的SQL撤销仅为单安装legacy的私有negative fixture。当前设备页对每个未撤销Installation接入现有`ConfirmDialog`，显示完整Node/Installation；Web fetch负例覆盖精确 payload、错误保留与回执校验，driver再通过真实多安装撤销场景验证。
 - 任何Task执行都不是这一driver的内容；Ticket/Assignment/Report/Artifact/Effect数量均为0。Ticket持有、 stale-selected刷新/撤销及真实Agent取消不在这次Web场景测试中。
 
 新增的`independent-installation-presence-and-owned-refresh`先通过两个真实Heartbeat到达在线，再停止中心，且只将B的末次heartbeat改为固定旧RFC3339。A/B状态、Worker、inventory、root/capabilities等其余字段经SQLite逐行对照保持，B并未撤销或换取Grant。按原dataDir/token/端口重启后，实际API是A在线、B`online:false`且`stale_offline`，设备页得到恰恰**1**个active Installation，两个`data-installation-id`卡分别状态正确。`nodeIdentityKey`现在由`node_id ?? id`与完整`installation_id`组成，不再把Node ID中的每一个安装强行共用一条VNode key；实际Edge没有duplicate-key warning，旧timestamp、末次time/source仍保留。陈旧B不是自动revoked/自动失去后面的binding能力，原B/反例A/legacy-check仍全部按原context通过。
 
-这段完整生产结果[比之前的结果](/var/folders/gp/y8z6514j1dq96j4q4tj6n_hc0000gn/T/loom-installation-ui-proof-pNBgte/result.json)含七阶段PASS以及该presence proof。这里证明的是**同Node ID的多个安装各自拥有identity / pulse / worker边界**，而不是另一台物理设备、真实断网或1+3多机测试。
+这段完整生产结果比之前的结果含七阶段PASS以及该presence proof。这里证明的是**同Node ID的多个安装各自拥有identity / pulse / worker边界**，而不是另一台物理设备、真实断网或1+3多机测试。驱动在锁定A的完整Node/Installation、验证取消动作零POST后，另用真实`POST {"installation_id": A}`确认撤销并通过`/nodes`刷新、UI和SQLite逐一比较：A保留其撤销时间，B的全部字段和Grant历史不变。后续旧payload场景另以A已撤销验证单安装兼容；这不推断撤销实际业务副作用、移动断网或跨Host行为。
 
-纯函数与SSR另有本地UI case，不能替代这段运行。旧的pointer阻塞复现见[HpSR2h](/var/folders/gp/y8z6514j1dq96j4q4tj6n_hc0000gn/T/loom-installation-ui-proof-HpSR2h/result.json)；子任务通过之外，主Agent还用相同源码和driver独立重跑，最终[kJL3dd result](/var/folders/gp/y8z6514j1dq96j4q4tj6n_hc0000gn/T/loom-installation-ui-proof-kJL3dd/result.json)为七阶段PASS，driver SHA `4111f8310041d217656ba73f4e579dc842caa94c770a6a18a404163a97bb8045`，proof SHA `66f38e09a01cc2cc022a653869236760301366d2598e4e4881108b5ebb013c82`。构建前后三个主要是Vue文件SHA相同；owned context/center停止，临时Node密钥、项目、browser profile实际删除，无凭据进入proof。
+纯函数与SSR另有本地UI case，不能替代这段运行。旧的pointer阻塞复现见HpSR2h；子任务通过之外，主Agent还用相同源码和driver独立重跑，最终kJL3dd result为七阶段PASS，driver SHA `4111f8310041d217656ba73f4e579dc842caa94c770a6a18a404163a97bb8045`，proof SHA `66f38e09a01cc2cc022a653869236760301366d2598e4e4881108b5ebb013c82`。构建前后三个主要是Vue文件SHA相同；owned context/center停止，临时Node密钥、项目、browser profile实际删除，无凭据进入proof。
 
 ## M0同源PWA静态壳的online / offline / online实测
 
@@ -66,15 +66,15 @@ Loom child 来清理。标准 Playwright path 不执行这段支线。
 
 ### 候选读取完整性与不可变release
 
-独立运行 `node --test --test-timeout=20000 tests/browser/shell-cache.test.mjs`。这10项是执行当前`sw.js`函数的**contract**检查，辅以明确的Web API/Response测试形状，不是替代真正的浏览器或HTTP证明。它们验证逐项读取公开body、按URL而非数组位置匹配response类型/digest、拒绝错root/换asset/缺失或篡改资源、超过单个公开文件2MiB拒绝、含Authorization请求不能准入、无关cache不被清理，以及约15秒后不返回的候选HTTP真正收到自己的AbortSignal。最后一项也同样只终止候选读取，不推断SDK或任务执行已经取消。
+独立运行 `node --test --test-timeout=20000 tests/browser/shell-cache.test.mjs`。这12项是执行当前`sw.js`函数的**contract**检查，辅以明确的Web API/Response测试形状，不是替代真正的浏览器或HTTP证明。它们验证逐项读取公开body、按URL而非数组位置匹配response类型/digest、拒绝错root/换asset/缺失或篡改资源、超过单个公开文件2MiB拒绝、含Authorization请求不能准入、无关cache不被清理，以及约15秒后不返回的候选HTTP真正收到自己的AbortSignal。最后一项也同样只终止候选读取，不推断SDK或任务执行已经取消。
 
-实现使用`loom-shell-v2-pending`隔离候选；候选和正式目标都检查精确公开集合、URL、MIME及实际body SHA-256。只有空的`loom-shell-v2`可逐项复制，且仍会read-back；非空同版本release只有在所有字节与候选完全一致时才可接受。不同body、资源路径或digest的后续变化必须递增`SHELL_CACHE_VERSION`，不能在同一个桶先部分更新再清除最好的旧版本。错误候选清理pending而不删除仍然有效release。单项复制与旧版本清理不宣称CacheStorage/OS全局原子事务或保证物理回滚。网络优先的canonical HTML保留真实Response及源URL，不以丢失URL的new Response伪造缓存来源。
+实现使用`loom-shell-v2-pending`隔离源码contract fixture的候选；候选和正式目标都检查精确公开集合、URL、MIME及实际body SHA-256。生产Vite构建从实际源模块内容和index生成24位十六进制指纹，并经asset emit把`loom-shell-v<指纹>`注入`dist/sw.js`，不需要手工递增2。只有空的当前版本桶可逐项复制，且仍会read-back；非空同版本release只有在所有字节与候选完全一致时才可接受，不能在同一个桶先部分更新再清除最好的旧版本。安装Receipt单独保存在pending cache标有`X-Loom-Shell-Receipt:1`的受限JSON条目，仅公开路径和SHA-256，install时read-back；activate即使JS全局重启也读取校验后发布，并先删除元数据再按身份核验全部正式资源。只有公开资源cache才是发布候选，不依赖易失全局变量或信任任意pending数据。错误候选清理pending而不删除仍然有效release。单项复制与旧版本清理不宣称CacheStorage/OS全局原子事务或保证物理回滚。网络优先的canonical HTML保留真实Response及源URL，不以丢失URL的new Response伪造缓存来源。
 
 ### 真实旧→新发布、错误候选保护及离线回访
 
-追加运行 `node tests/browser/offline-shell-update.mjs`。这是另一份**独立生产worker bytes**、真实Vue build、实际HTTP与Edge CacheStorage的验收；它使用：1. 独立旧v1对照profile，复现命名根的cache-write fault令旧cleanup删除完整工作v1；2. 另一个全新的健康迁移profile，从经过受控同域fetch/body-read调度的`c833aa8` v1升到byte-identical当前生产v2，发布并读回相同五份资源，再验证真实非canonical root（HTTP 302到有效HTML）与`DOMException(QuotaExceededError)`根写入fault后健康bucket不变、pending删除、无关cache存在，最后真正离线重载且API仍真实失败。后者的good worker源等于当前`sw.js`，两个context/进程各自有CDP核实的精确profile目录，不借用原DSH或私人profile；结束时临时profile删除都实际核验。
+追加运行 `node tests/browser/offline-shell-update.mjs`。这是另一份**独立生产worker bytes**、真实Vue build、实际HTTP与Edge CacheStorage的验收；它使用：1. 独立旧v1对照profile，复现命名根的cache-write fault令旧cleanup删除完整工作v1；2. 另一个全新的健康迁移profile，从经过受控同域fetch/body-read调度的`c833aa8` v1升到byte-identical当前生产指纹版本，发布并读回相同五份资源，再验证真实非canonical root（HTTP 302到有效HTML）与`DOMException(QuotaExceededError)`根写入fault后健康bucket不变、pending删除、无关cache存在，最后真正离线重载且API仍真实失败。后者的good worker源等于当前构建`dist/sw.js`（含自动注入版本与Receipt处理），而不是未注入的`public/sw.js`。两个context/进程各自有CDP核实的精确profile目录，不借用原DSH或私人profile；结束时临时profile删除都实际核验。
 
-前项是**旧故障对照**，不能当作把坏生命周期一起塞入健康迁移的证明。历史v1附带明示的fetch调度与完整body clone读取适配（不是任何历史版本的字节级保证），write fault也不是物理配额耗尽。v1人工root response的charset与v2保留真实HTTP`text/html`允许不同，但body/hash和各项合法MIME均独立检查；不得借口元数据改善而降低比较。此处没有任意历史root损坏恢复、签名软件升级、全局原子替换或保证物理回滚的证据，更没有Task/Grant/API凭据缓存。最新[完整bounds/source/driver/cleanup记录](/var/folders/gp/y8z6514j1dq96j4q4tj6n_hc0000gn/T/loom-shell-update-proof-XkkpmI/result.json)及[390px离线截图](/var/folders/gp/y8z6514j1dq96j4q4tj6n_hc0000gn/T/loom-shell-update-proof-XkkpmI/offline-after-failed-candidates.png)均来自非改写worker通过的最终运行，早期未完成探针不计PASS。
+前项是**旧故障对照**，不能当作把坏生命周期一起塞入健康迁移的证明。历史v1附带明示的fetch调度与完整body clone读取适配（不是任何历史版本的字节级保证），write fault也不是物理配额耗尽。v1人工root response的charset与v2保留真实HTTP`text/html`允许不同，但body/hash和各项合法MIME均独立检查；不得借口元数据改善而降低比较。此处没有任意历史root损坏恢复、签名软件升级、全局原子替换或保证物理回滚的证据，更没有Task/Grant/API凭据缓存。最新完整bounds/source/driver/cleanup记录及390px离线截图均来自非改写worker通过的最终运行，早期未完成探针不计PASS。
 
 **等待器必须等待真实布尔条件**，不能只等controller或异步Promise有值：在当前Playwright `waitForFunction`传入async predicate时，返回的Promise本身会提前通过。迁移脚本改为Node限时等待`page.evaluate(async()=>...)`的**实际布尔结果**，再逐项read-back，并对`registration.active`与controller的精确URL/state分别核对。`caches.open`会创建cache，故只是观测器打开一个名字绝不能证明旧版本存在或新桶完整；总限时函数也必须真正await race之后才clearTimeout。该owned browser fixture与真实Rust业务proof分开，不能代替真手机OS、签名更新、全部Harness或任务恢复验收。
 
@@ -88,7 +88,7 @@ Loom child 来清理。标准 Playwright path 不执行这段支线。
 
 此项是对§4.1.3静态壳在**owned桌面浏览器完整关闭＋离线重开**的额外验证，不是手机OS锁屏/杀掉原生应用、后台服务恢复、离线Ticket/Grant或完整移动生命周期。临时浏览器contexts与Rust最终都关闭，owned profile删除后才仅保留proof，不把认证目录提交给仓库。
 
-[最新的完整进程重开结果](/var/folders/gp/y8z6514j1dq96j4q4tj6n_hc0000gn/T/loom-shell-proof-N74xgk/result.json)、[绑定当前driver的manifest](/var/folders/gp/y8z6514j1dq96j4q4tj6n_hc0000gn/T/loom-shell-proof-N74xgk/manifest.json)及[390px离线页面](/var/folders/gp/y8z6514j1dq96j4q4tj6n_hc0000gn/T/loom-shell-proof-N74xgk/offline-shell.png)记录了实际Edge版本、asset hashes、no-API cache、controller导航、读取失败、两次进程身份与恢复。真实Vue壳的见页面截图并不替代浏览器/手机OS进程重开、首访离线发现、生产HTTPS入口、移动真机锁屏/杀进程、离线业务快照、后台任务或新Harness能力。它也只覆盖同一个同源反射静态壳已经联网安装之后；**不能**宣称离线Ticket、Grant、Artifact/Effect授权或后台执行已可工作。测试结束只停止/清理owned server与context、删除临时profile，保留不含凭据的结果/截图。
+最新的完整进程重开结果、绑定当前driver的manifest及390px离线页面记录了实际Edge版本、asset hashes、no-API cache、controller导航、读取失败、两次进程身份与恢复。真实Vue壳的见页面截图并不替代浏览器/手机OS进程重开、首访离线发现、生产HTTPS入口、移动真机锁屏/杀进程、离线业务快照、后台任务或新Harness能力。它也只覆盖同一个同源反射静态壳已经联网安装之后；**不能**宣称离线Ticket、Grant、Artifact/Effect授权或后台执行已可工作。测试结束只停止/清理owned server与context、删除临时profile，保留不含凭据的结果/截图。
 
 ## 真实任务步骤
 
@@ -189,13 +189,13 @@ Loom child 来清理。标准 Playwright path 不执行这段支线。
 - 桌面还检查实际 Ticket 宽度和非活动 Help 不可见，防止“DOM 有文字但是布局已不可用”的错误绿灯。
 
 初始heartbeat之后，普通read/write/cancel、两次revoked-before-poll、一次真实失读和一次确认后撤权idle各有一次显式heartbeat：共 **8次heartbeat、7次有界Node poll**。新 revoked unclaimed Assignment 的 executor调用为 0；失读被拒重试后也没有 worker 最后执行。没有自动付费模型调用或长期loop。
-[完整11阶段PASS报告（确认框打开后撤权及其不可用重试证明）](/var/folders/gp/y8z6514j1dq96j4q4tj6n_hc0000gn/T/loom-browser-evidence-OMClbB/result.json)。另附 [打开后撤权的实际模态错误](/var/folders/gp/y8z6514j1dq96j4q4tj6n_hc0000gn/T/loom-browser-evidence-OMClbB/07-late-grant-revocation-in-retry-confirm.png) 与 [权威权限卡已撤销](/var/folders/gp/y8z6514j1dq96j4q4tj6n_hc0000gn/T/loom-browser-evidence-OMClbB/08-revoked-grant-after-confirm-refusal.png)，两图各不相同。
+完整11阶段PASS报告（确认框打开后撤权及其不可用重试证明）。另附 打开后撤权的实际模态错误 与 权威权限卡已撤销，两图各不相同。
 
 ## 当前整体本地验收入口
 
 `node tests/browser/run.mjs --keep-evidence` 仍会构建真正生产Vue并运行独立 Rust 与 Node、独立安装的 Edge、某个当前受控项目的原始读写作业，而不是单独的 read fixture 客户端。当前完整13阶段依次覆盖初始真实read/write、浏览器断网重读、偏好、这里新增的Artifact完整性、正常取消、未领取撤权、确认后撤权不能再重试及真实认证恢复。
 
-见 [13阶段完整报告](/var/folders/gp/y8z6514j1dq96j4q4tj6n_hc0000gn/T/loom-browser-evidence-Kfz5Xu/result.json)。其 `artifact_read_verification` 明确列出原owner/content/sha、跨票403、篡改409、同bytes危险path、真实Node byte-driven attachment及严格UTF-8；`.same_node_valid_byte_upload_preserved`中的UUID与真实3-byte有效上传、assignment对应。原healthy card继续可读，原Report/confirmed Effect与Grant不被读取失败改写。该报告还包含先前网络及偏好回归；配套的Rust109 unit+2 integration、展开workspace clippy、Vue19 files/137 tests、Node24皆已实际运行通过。独立focused review ACCEPT，附真实Node凭据与持久bytes，**不是 seed rows 直接声称Agent执行**。
+见 13阶段完整报告。其 `artifact_read_verification` 明确列出原owner/content/sha、跨票403、篡改409、同bytes危险path、真实Node byte-driven attachment及严格UTF-8；`.same_node_valid_byte_upload_preserved`中的UUID与真实3-byte有效上传、assignment对应。原healthy card继续可读，原Report/confirmed Effect与Grant不被读取失败改写。该报告还包含先前网络及偏好回归；配套的Rust109 unit+2 integration、展开workspace clippy、Vue19 files/137 tests、Node24皆已实际运行通过。独立focused review ACCEPT，附真实Node凭据与持久bytes，**不是 seed rows 直接声称Agent执行**。
 
 临时损坏了哪些byte/file和storage_name均会明确恢复原状；outside sibling对照的原始bytes 也仅来自owned fixture固定runtime，不是当前用户其它目录或凭据。保留的7张真实截图仍是原职掌各阶段的截图，**不要**把没专门捕获的新byte错误卡截图说成随报告保存。非UTF-8的精确HTTP code、真实payload和native Vue正文空断言在result.json而不是靠“看截图是否像UTF-8”验证。
 
@@ -203,7 +203,7 @@ Loom child 来清理。标准 Playwright path 不执行这段支线。
 
 这项原始byte下载与文本缓存、错误域分离。浏览器要求字面 `truncated:false`，校验canonical编码（包括非规范unused pad bits）、逐块decoded实际bytes、WebCrypto SHA-256和预期size；原始bytes不会放进纯文本/CodeArtifactView。切票、详情代际或目标snapshot变化后不创建ObjectURL。只有sanitized持久化name成为下载filename，`storage_name`不能当保存路径；临时Blob只挂`a[download]`，随后remove/revoke，不渲染/执行HTML/SVG/PDF，也不宣称JS click本身就证明保存成功。
 
-**真实落盘证据**见 [最终完整13阶段报告](/var/folders/gp/y8z6514j1dq96j4q4tj6n_hc0000gn/T/loom-browser-evidence-29qqRG/result.json)：它使用真实Node在既有Assignment有效lease上传的合法3字节附件，先保留正文本UTF-8错误，再在实际`artifact-item`点击“下载原始字节”，等真实Edge下载事件和`bounded-non-utf8.bin`文件名，保存到owned `owned-artifact-download/`子目录，随后独立读出正好 `[ff,fe,00]`、SHA `ba778c0261008c8f71ae4061ad0162ffcbe63b52c91f89f236738131d1217ec7`。可打开[这份实际字节文件](/var/folders/gp/y8z6514j1dq96j4q4tj6n_hc0000gn/T/loom-browser-evidence-29qqRG/owned-artifact-download/bounded-non-utf8.bin)；不是把rendered文件预览称作binary。原Report/Effect/Assignment/Grant/digest和完整后续撤权/认证链保持。最终Vue **20files/148 tests**、Node24以及Rust workspace（Concierge 109 + 2 integration）和clippy均过，另有新的九项byte边界/代际测试。独立review初返REJECT后，canonical pad bits与required truncated:false已修复，再由review ACCEPT。
+**真实落盘证据**见 最终完整13阶段报告：它使用真实Node在既有Assignment有效lease上传的合法3字节附件，先保留正文本UTF-8错误，再在实际`artifact-item`点击“下载原始字节”，等真实Edge下载事件和`bounded-non-utf8.bin`文件名，保存到owned `owned-artifact-download/`子目录，随后独立读出正好 `[ff,fe,00]`、SHA `ba778c0261008c8f71ae4061ad0162ffcbe63b52c91f89f236738131d1217ec7`。可打开这份实际字节文件；不是把rendered文件预览称作binary。原Report/Effect/Assignment/Grant/digest和完整后续撤权/认证链保持。最终Vue **20files/148 tests**、Node24以及Rust workspace（Concierge 109 + 2 integration）和clippy均过，另有新的九项byte边界/代际测试。独立review初返REJECT后，canonical pad bits与required truncated:false已修复，再由review ACCEPT。
 
 这仍**不是**Range/resumable大数据流、跨物理Host取源、任意HTML/SVG/PDF执行、生产磁盘整体验证、多个principal授权服务、Windows/TOCTOU或真手机断点恢复。三byte上传附件在既有证据中没有新Agent执行，只有可核验原附件的独立读取与用户保存。
 

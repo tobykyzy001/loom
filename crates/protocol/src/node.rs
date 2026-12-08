@@ -202,6 +202,10 @@ pub struct ReportPayload {
     #[serde(alias = "requested_state")]
     pub status: ReportStatus,
     pub summary: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub usage: Option<crate::budget::BudgetUsage>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub budget_reason: Option<crate::budget::BudgetExceededReason>,
     pub session: Option<crate::domain::SessionRef>,
     #[serde(default)]
     pub artifacts: Vec<ArtifactRef>,
@@ -235,6 +239,8 @@ impl NodeEnvelope<ReportPayload> {
             grant_digest: self.payload.grant_digest,
             status: self.payload.status,
             summary: self.payload.summary,
+            usage: self.payload.usage,
+            budget_reason: self.payload.budget_reason,
             session: self.payload.session,
             artifacts: self.payload.artifacts,
             effects: self.payload.effects,
@@ -265,6 +271,8 @@ impl NodeEnvelope<ReportPayload> {
                 grant_digest: report.grant_digest,
                 status: report.status,
                 summary: report.summary,
+                usage: report.usage,
+                budget_reason: report.budget_reason,
                 session: report.session,
                 artifacts: report.artifacts,
                 effects: report.effects,
@@ -283,6 +291,7 @@ pub enum ReportDisposition {
     Reconciling,
     Duplicate,
     Cancelled,
+    BudgetExceeded,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

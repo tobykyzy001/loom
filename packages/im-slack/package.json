@@ -1,0 +1,21 @@
+{
+  "name": "@loom/im-slack",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Independent Slack Events API connector for Loom Source work; no real platform calls by default.",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.js",
+    "./config": "./src/config.js",
+    "./http": "./src/http.js",
+    "./signature": "./src/signature.js",
+    "./store": "./src/store.js",
+    "./validation": "./src/validation.js"
+  },
+  "engines": { "node": ">=22.5.0" },
+  "scripts": {
+    "test": "node --test test/*.test.js",
+    "test:unit": "node --test test/*.test.js",
+    "test:integration": "node --test test/rust-loopback.integration.js"
+  }
+}

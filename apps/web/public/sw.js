@@ -1,10 +1,17 @@
 'use strict'
 
+// Vite replaces this development default with a deterministic build fingerprint.
+// Keeping the source at v2 also lets the standalone worker contract fixtures run
+// without a bundler; production cache cleanup below supports both numeric versions
+// and the generated hexadecimal build names.
 const SHELL_CACHE_VERSION = 2
 const SHELL_CACHE = `loom-shell-v${SHELL_CACHE_VERSION}`
 const PENDING_SHELL_CACHE = `${SHELL_CACHE}-pending`
 const SHELL_PREFIX = 'loom-shell-'
 let installedShellReceipt = null
+const SHELL_RECEIPT_PATH = '/.loom-shell-install-receipt'
+const SHELL_RECEIPT_KEY = shellKey(SHELL_RECEIPT_PATH)
+const MAX_RECEIPT_BYTES = 16 * 1024
 const SHELL_PATH = '/'
 const PUBLIC_SHELL_FILES = ['/manifest.webmanifest', '/favicon.svg']
 const MAX_PUBLIC_RESPONSE_BYTES = 2 * 1024 * 1024
@@ -177,6 +184,11 @@ async function shellReceipt(html, responses) {
 function receiptPaths(receipt) {
   let paths
   try {
+    if (JSON.stringify(receipt).length > MAX_RECEIPT_BYTES ||
+        !Array.isArray(receipt.paths) || receipt.paths.length < 1 || receipt.paths.length > 128 ||
+        !receipt.digests || typeof receipt.digests !== 'object' || Array.isArray(receipt.digests)) {
+      throw new Error('Invalid shell receipt shape')
+    }
     paths = receipt.paths.map(path => expectedShellUrl(path).href)
   } catch {
     throw new Error('Invalid shell receipt')
@@ -263,6 +275,7 @@ async function fillShellCacheV2() {
     const receipt = await fetchShellCandidate(candidate)
     // Candidate validation covers the exact complete set before skipWaiting.
     await verifyCandidate(candidate, receipt)
+    await writeInstalledShellReceipt(candidate, receipt)
     installedShellReceipt = receipt
   } catch (error) {
     try {
@@ -283,7 +296,7 @@ async function fillShellCacheV2() {
 // validation/read-back boundary before it may claim to control the shell.
 async function verifyCandidate(cache, receipt) {
   const expected = receiptPaths(receipt)
-  const keys = await cache.keys()
+  const keys = (await cache.keys()).filter(request => request.url !== SHELL_RECEIPT_KEY)
   const entries = await Promise.all(keys.map(async request => {
     const response = await cache.match(request)
     return { request, response }
@@ -322,6 +335,40 @@ async function deletePendingShell() {
   if (!await caches.delete(PENDING_SHELL_CACHE)) throw new Error('Could not remove pending shell cache')
 }
 
+// Only public path/digest metadata is persisted. A new worker must not publish
+// an arbitrary pending cache, nor depend on the prior worker's JS globals.
+async function writeInstalledShellReceipt(cache, receipt) {
+  const bytes = new TextEncoder().encode(JSON.stringify(receipt))
+  if (bytes.byteLength > MAX_RECEIPT_BYTES) throw new Error('Shell receipt exceeds the size limit')
+  await cache.put(SHELL_RECEIPT_KEY, new Response(bytes, {
+    headers: {
+      'Content-Type': 'application/json; charset=utf-8',
+      'X-Loom-Shell-Receipt': '1',
+      'Cache-Control': 'no-store',
+    },
+  }))
+  // Read durable metadata before skipWaiting, not just the installing global.
+  return readInstalledShellReceipt(cache)
+}
+
+async function readInstalledShellReceipt(cache) {
+  const match = (await cache.keys()).find(request => request.url === SHELL_RECEIPT_KEY)
+  if (!match) throw new Error('Missing installed shell receipt')
+  if (match.method !== 'GET' || match.headers.has('Authorization')) throw new Error('Invalid shell receipt request')
+  const metadata = await cache.match(SHELL_RECEIPT_KEY)
+  if (!metadata || metadata.headers.get('X-Loom-Shell-Receipt') !== '1') throw new Error('Invalid shell receipt metadata')
+  const bytes = await readPublicBytes(metadata)
+  let stored
+  try { stored = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes)) }
+  catch { throw new Error('Invalid shell receipt encoding') }
+  receiptPaths(stored)
+  return stored
+}
+
+async function discardInstalledShellReceipt(cache) {
+  if (!await cache.delete(SHELL_RECEIPT_KEY)) throw new Error('Could not remove installed shell receipt')
+}
+
 async function publishCandidate(candidate, target, receipt) {
   const expected = receiptPaths(receipt)
   // Both actual caches were enumerated above: foreign/API entries, aliases,
@@ -347,14 +394,21 @@ async function publishCandidate(candidate, target, receipt) {
 }
 
 async function activateShell() {
-  // A restarted worker without this in-memory receipt fails closed rather than
-  // treating an arbitrary cache as release authority.
-  if (!installedShellReceipt) throw new Error('Missing installed shell receipt')
+  // Only the CacheStorage receipt, not an ephemeral worker global, establishes
+  // which exact candidate may become the release.
   const names = await caches.keys()
   const candidate = await caches.open(PENDING_SHELL_CACHE)
+  // install() might have completed in a terminated worker. The read-back,
+  // path/digest checked CacheStorage receipt is the sole cross-worker handoff.
+  installedShellReceipt = await readInstalledShellReceipt(candidate).catch(error => {
+    installedShellReceipt = null
+    throw error
+  })
   try {
-    // Verify actual pending CacheStorage immediately before publication.
+    // Validate candidate bytes before publishing, then remove its trusted
+    // metadata so malformed extra metadata cannot bypass completeness checks.
     await verifyCandidate(candidate, installedShellReceipt)
+    await discardInstalledShellReceipt(candidate)
     const target = await caches.open(SHELL_CACHE)
     // Publish only into an empty release namespace. A nonempty same-version
     // release is immutable: its full source and bytes must match this candidate.
@@ -390,7 +444,11 @@ async function activateShell() {
   }
   const oldNames = names.filter(name => {
     if (!name.startsWith(SHELL_PREFIX) || name === SHELL_CACHE || name === PENDING_SHELL_CACHE) return false
-    return /^loom-shell-v\d+$/.test(name) && Number(name.slice(`${SHELL_PREFIX}v`.length)) < SHELL_CACHE_VERSION
+    if (!/^loom-shell-v(?:\d+|[a-f0-9]{24})$/.test(name)) return false
+    const version = name.slice(`${SHELL_PREFIX}v`.length)
+    const current = String(SHELL_CACHE_VERSION)
+    if (/^\d+$/.test(version) && /^\d+$/.test(current)) return Number(version) < Number(current)
+    return name !== SHELL_CACHE
   })
   for (const name of oldNames) {
     if (!await caches.delete(name)) throw new Error(`Could not delete old shell cache: ${name}`)

@@ -27,7 +27,7 @@ node tests/harness/composer-lifecycle.mjs
    - `LOOM_FIXTURE_CANCEL ...`：先看见真实 Provider hold，再从 UI cancel 及父确认。HTTP 200 中 **cancel_requested** 与持久 cancel intent 分开验证；实际 adapter 记录 `sent-to-running-agent`、原 Session `turn/end(aborted,user)`、最终 cancelled Report 与 `cancel_acknowledged`，而 cancel 票零 Artifact/Effect。396px 只是桌面 Edge viewport，未声称手机、移动 OS 或后台恢复。
 2. 将三票完整 detail、Grant、audit-valid、SQL schema/关系、Provider/工具/Session map 计数保存在内存，真实关停 Host、Edge 和 center。同一 DB、token、port 与 Host root 再启；显式 resume 环境选择原读取 Session 后调用真实 `session/resume({sessionId})`，在 UI 重载之前先证明未多 model/tool 请求。重开 old selected 票，立即展开原 Artifact，核对原 read evidence/text 路径、原始 SHA/size、完整下载 bytes、完整 protected snapshot，且该 reload **0 写操作、0 新 ticket/Grant/tool/provider/execution**。普通工作的 admission timestamp与恰一`assignment.acknowledged`证据按 Assignment 关联；direct stop 的 legacy 双历史 current decision分开，不把第二次停止与普通准入重放混为一类。
 3. 再用普通 Composer 输入 `LOOM_FIXTURE_RESUME ...` 形成一张新票，要求新 Assignment 仍绑定第一读取票的真实 Session；最后 stub request 的真实 reconstructed history 含原 `loom_fixture_inspect`、call_count 增加，仅多一个预期 Stub 调用，不重复读，运行结果包含其保留 inspect 历史的证据。Session 不由 SQL 插入或伪造 succession。
-4. 只读回访原票，有 4 tickets / 4 assignments / 4 reports / 2 artifacts / 0 effects / 1 Grant；Source 只有零预期关系。同时每票 host session link 通过持久 requests receipt 绑定 session，与 assignment、report、artifact、node/Installation/worker/grant 对照。检查 quick_check/schema16 与 chain、此前和此刻完整 detail/Grant 关系，以及真实文件 byte 不变。
+4. 只读回访原票，有 4 tickets / 4 assignments / 4 reports / 2 artifacts / 0 effects / 1 Grant；Source 只有零预期关系。同时每票 host session link 通过持久 requests receipt 绑定 session，与 assignment、report、artifact、node/Installation/worker/grant 对照。检查 quick_check/schema17 与 chain、此前和此刻完整 detail/Grant 关系，以及真实文件 byte 不变。
 
 所有 waits 都有上限，整 driver 也有160秒主 watchdog（最新真实复跑52秒）；失败仍尽力 bounded cleanup 并写无凭据的 diagnostic。其 secret/source marker 检查拒绝输出私有字串，截图前若 token 输入框存在就不截图。
 
@@ -49,6 +49,6 @@ stage checks: 7 PASS
 exit: 0
 ```
 
-实际结果为 [proof JSON](/tmp/loom-composer-lifecycle-proof.json)，保留证据的 [fixture root](/var/folders/gp/y8z6514j1dq96j4q4tj6n_hc0000gn/T/loom-dsh-BeNUcW)（复跑时应取各自的实际随机路径）；同目录 `01-read-public-proof.png` 至 `07-final-public-history.png` 与 `private/host-lifecycle.jsonl` 列出实际 bounded exit（两个 Host 都是 `code:0, signal:null`）。快速 tool 错误或取消时 transitional DOM 状态变化由中央真实状态/Report 证明，而不是模拟不消失的文字。主调度最终以 `LOOM_TEST_OUTPUT=/tmp/loom-composer-lifecycle-reviewed.json` 完整复跑，也获得 7 PASS/exit0，并进一步严格核对 Assignment/SQL relations、每份 Admission audit、三笔票面创建和原 Artifact 即读，记录测试真实时间戳与停止历史而非将两类秒戳误当同一事实。
+实际结果为 proof JSON，保留证据的 fixture root（复跑时应取各自的实际随机路径）；同目录 `01-read-public-proof.png` 至 `07-final-public-history.png` 与 `private/host-lifecycle.jsonl` 列出实际 bounded exit（两个 Host 都是 `code:0, signal:null`）。快速 tool 错误或取消时 transitional DOM 状态变化由中央真实状态/Report 证明，而不是模拟不消失的文字。主调度最终以 `LOOM_TEST_OUTPUT=/tmp/loom-composer-lifecycle-reviewed.json` 完整复跑，也获得 7 PASS/exit0，并进一步严格核对 Assignment/SQL relations、每份 Admission audit、三笔票面创建和原 Artifact 即读，记录测试真实时间戳与停止历史而非将两类秒戳误当同一事实。
 
 早期 driver 语法、ASAR 读法、非首次存在 mapping、UI 切票/状态 wait 和 SQL 量具失败均保留旧 FAIL JSON，作为调试记录，不用于当完成证据。

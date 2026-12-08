@@ -14,8 +14,10 @@ mod model_observation;
 mod model_registry;
 mod node_api;
 mod observation_input;
+pub(crate) mod ordinary_code_evidence;
 mod package_manifest;
 pub mod pipeline;
+pub mod planner;
 mod skill_replay;
 pub mod source_events;
 mod source_work;
@@ -643,7 +645,7 @@ mod skill_replay_regressions {
             .conn()
             .query_row("PRAGMA user_version", [], |row| row.get(0))
             .unwrap();
-        assert_eq!(version, 16);
+        assert_eq!(version, 17);
         assert!(store
             .query("SELECT * FROM skill_replays", [])
             .unwrap()

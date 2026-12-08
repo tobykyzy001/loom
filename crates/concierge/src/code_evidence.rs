@@ -1,4 +1,4 @@
-//! Bounded public evidence for the existing fixture-code Artifact/Report flow.
+//! Bounded public evidence for ordinary `read` v2 and the existing fixture-code Artifact/Report flow.
 //!
 //! The center vouches only for authenticated Node-reported fields which match
 //! immutable Ticket/Artifact scope and the stored verification bytes. It does
@@ -83,6 +83,85 @@ pub struct ReadProofBody {
 pub struct ReadSessionBody {
     pub session_id: String,
     pub protocol: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct ReadEvidenceV2 {
+    pub schema: String,
+    #[serde(rename = "type")]
+    pub record_type: String,
+    pub tool: String,
+    pub call_id: String,
+    pub call_seq: u64,
+    pub result_id: String,
+    pub result_seq: u64,
+    pub session: SessionEvidence,
+    pub assignment: ReadAssignmentLink,
+    pub relative_path: String,
+    pub sha256: String,
+    pub size_bytes: u64,
+    pub read_observed: bool,
+    pub result_complete: bool,
+    pub raw_artifact_published: bool,
+    pub summary_sha256: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct ReadAssignmentLink {
+    pub ticket_id: String,
+    pub assignment_id: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct ReadArtifactBodyV2 {
+    pub schema: String,
+    pub assignment: ReadAssignmentLink,
+    pub source: ReadSourceBodyV2,
+    pub summary: ReadSummaryBody,
+    pub read_observed: bool,
+    pub result_complete: bool,
+    pub raw_artifact_published: bool,
+    pub proof: ReadProofBodyV2,
+    pub summary_sha256: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct ReadSourceBodyV2 {
+    pub schema: String,
+    pub relative_path: String,
+    pub sha256: String,
+    pub size_bytes: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct ReadSummaryBody {
+    pub text: String,
+    pub messages: Vec<ReadSummaryMessage>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct ReadSummaryMessage {
+    pub message_id: String,
+    pub seq: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct ReadProofBodyV2 {
+    pub schema: String,
+    pub tool: String,
+    pub call_id: String,
+    pub call_seq: u64,
+    pub result_id: String,
+    pub result_seq: u64,
+    pub session: ReadSessionBody,
+    pub assignment: ReadAssignmentLink,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -181,6 +260,9 @@ pub struct EffectEvidence {
 /// rejected rather than silently ignored. The input is never modified, and no
 /// raw transcript, tool arguments, provider, environment or URL is copied.
 pub fn projected_metadata(metadata: &Value) -> Result<Option<String>> {
+    if let Some(projected) = crate::ordinary_code_evidence::projected_metadata(metadata)? {
+        return Ok(Some(projected));
+    }
     let Some(evidence) = metadata.get("evidence") else {
         return Ok(None);
     };
@@ -191,7 +273,8 @@ pub fn projected_metadata(metadata: &Value) -> Result<Option<String>> {
         let fixed_marker = evidence
             .get("name")
             .and_then(Value::as_str)
-            .is_some_and(|name| matches!(name, CHANGE | VERIFY | "loom_fixture_inspect"));
+            .is_some_and(|name| matches!(name, CHANGE | VERIFY | "loom_fixture_inspect"))
+            || evidence["schema"] == "loom.read-evidence.v2";
         if fixed_marker {
             bail!("fixed-name evidence must be a single tool record in an array");
         }
@@ -204,6 +287,7 @@ pub fn projected_metadata(metadata: &Value) -> Result<Option<String>> {
             .get("name")
             .and_then(Value::as_str)
             .is_some_and(|name| matches!(name, CHANGE | VERIFY | "loom_fixture_inspect"))
+            || record["schema"] == "loom.read-evidence.v2"
     });
     if !known {
         return Ok(None);
@@ -212,6 +296,23 @@ pub fn projected_metadata(metadata: &Value) -> Result<Option<String>> {
         bail!("evidence must contain exactly one fixed-name tool record");
     }
     let record = &records[0];
+    if record["schema"] == "loom.read-evidence.v2" {
+        let read: ReadEvidenceV2 = decode(record.clone(), "ordinary read evidence")?;
+        validate_read_v2(&read)?;
+        return Ok(Some(
+            json!({
+                "schema":"loom.read-provenance.v2", "tool":read.tool,
+                "call_id":read.call_id, "call_seq":read.call_seq,
+                "result_id":read.result_id, "result_seq":read.result_seq,
+                "session":read.session, "assignment":read.assignment,
+                "relative_path":read.relative_path, "sha256":read.sha256,
+                "size_bytes":read.size_bytes, "read_observed":true,
+                "result_complete":true, "raw_artifact_published":false,
+                "summary_sha256":read.summary_sha256,
+            })
+            .to_string(),
+        ));
+    }
     match required_string(record, "name")? {
         CHANGE => {
             let change: ChangeEvidence = decode(record.clone(), "change evidence")?;
@@ -289,6 +390,50 @@ fn validate_read(read: &ReadEvidence) -> Result<()> {
     Ok(())
 }
 
+fn ordinary_source_path(value: &str) -> Result<()> {
+    if value.is_empty()
+        || value.len() > 512
+        || value.starts_with('/')
+        || value.ends_with('/')
+        || value.contains(['\\', '\0'])
+        || value
+            .split('/')
+            .any(|part| part.is_empty() || matches!(part, "." | "..") || part.contains(':'))
+    {
+        bail!("relative_path must be one bounded normalized ProjectBinding-relative file path");
+    }
+    Ok(())
+}
+
+fn assignment_link(value: &ReadAssignmentLink) -> Result<()> {
+    tool_id_text(&value.ticket_id, "assignment.ticket_id")?;
+    tool_id_text(&value.assignment_id, "assignment.assignment_id")
+}
+
+fn validate_read_v2(read: &ReadEvidenceV2) -> Result<()> {
+    if read.schema != "loom.read-evidence.v2"
+        || read.record_type != "dsh-tool-result"
+        || read.tool != "read"
+        || !read.read_observed
+        || !read.result_complete
+        || read.raw_artifact_published
+    {
+        bail!("v2 read evidence requires one complete ordinary read with no raw Artifact");
+    }
+    validate_session(&read.session)?;
+    ordered_event(read.call_seq, read.result_seq, read.session.observed_seq)?;
+    assignment_link(&read.assignment)?;
+    tool_id_text(&read.call_id, "call_id")?;
+    tool_id_text(&read.result_id, "result_id")?;
+    ordinary_source_path(&read.relative_path)?;
+    sha_text(&read.sha256, "sha256")?;
+    sha_text(&read.summary_sha256, "summary_sha256")?;
+    if read.size_bytes > 65_536 {
+        bail!("v2 read source size must be in 0..=65536");
+    }
+    Ok(())
+}
+
 /// Reads a validated public read-provenance projection without accepting arbitrary
 /// JSON. Both the internal checker and the API integration use this same shape.
 /// The public read Artifact is structurally bound to its own bytes and Session.
@@ -309,6 +454,9 @@ pub fn read_projection(value: &Value) -> Result<Option<Value>> {
         }
         _ => bail!("read_evidence_json must be an object or internal row JSON"),
     };
+    if object.get("schema").and_then(Value::as_str) == Some("loom.read-provenance.v2") {
+        return read_projection_v2(object);
+    }
     let expected = [
         "schema",
         "call_id",
@@ -345,6 +493,35 @@ pub fn read_projection(value: &Value) -> Result<Option<Value>> {
     Ok(Some(value))
 }
 
+fn read_projection_v2(object: &Map<String, Value>) -> Result<Option<Value>> {
+    let expected = [
+        "schema",
+        "tool",
+        "call_id",
+        "call_seq",
+        "result_id",
+        "result_seq",
+        "session",
+        "assignment",
+        "relative_path",
+        "sha256",
+        "size_bytes",
+        "read_observed",
+        "result_complete",
+        "raw_artifact_published",
+        "summary_sha256",
+    ];
+    if object.len() != expected.len() || !expected.iter().all(|key| object.contains_key(*key)) {
+        bail!("v2 read_evidence_json must hold only its selected public fields");
+    }
+    let mut evidence = object.clone();
+    evidence.insert("schema".into(), json!("loom.read-evidence.v2"));
+    evidence.insert("type".into(), json!("dsh-tool-result"));
+    let read: ReadEvidenceV2 = decode(Value::Object(evidence), "v2 read projection")?;
+    validate_read_v2(&read)?;
+    Ok(Some(Value::Object(object.clone())))
+}
+
 /// Gate the bounded public read bytes BEFORE any upload reaches disk or index.
 /// A valid projection must not make an arbitrary secret/plaintext Artifact legal.
 pub fn validate_read_artifact(proof: &Value, bytes: &[u8]) -> Result<()> {
@@ -353,6 +530,12 @@ pub fn validate_read_artifact(proof: &Value, bytes: &[u8]) -> Result<()> {
     }
     let parsed: Value =
         serde_json::from_slice(bytes).context("read proof bytes must be valid UTF-8 JSON")?;
+    if parsed["schema"] == "loom.read-evidence.v2" {
+        if proof["schema"] != "loom.read-provenance.v2" {
+            bail!("v2 Artifact bytes require v2 public read provenance");
+        }
+        return validate_read_artifact_v2(proof, parsed);
+    }
     let body: ReadArtifactBody = decode(parsed, "read body")?;
     let source = &body.source;
     if body.schema != "loom.read-evidence.v1"
@@ -382,6 +565,95 @@ pub fn validate_read_artifact(proof: &Value, bytes: &[u8]) -> Result<()> {
         bail!("read body must preserve the ordinary Session reference");
     }
     uuid_text(&named.session.session_id, "session.session_id")?;
+    Ok(())
+}
+
+fn validate_read_artifact_v2(proof: &Value, parsed: Value) -> Result<()> {
+    let body: ReadArtifactBodyV2 = decode(parsed, "v2 read body")?;
+    validate_summary(
+        &body.summary,
+        body.proof.result_seq,
+        proof["session"]["observed_seq"].as_u64(),
+        &body.summary_sha256,
+    )?;
+    if body.schema != "loom.read-evidence.v2"
+        || body.assignment != body.proof.assignment
+        || body.source.schema != "loom.read-source.v2"
+        || body.source.relative_path != proof["relative_path"]
+        || body.source.sha256 != proof["sha256"]
+        || body.source.size_bytes != proof["size_bytes"]
+        || !body.read_observed
+        || !body.result_complete
+        || body.raw_artifact_published
+        || body.proof.schema != "loom.read-proof.v2"
+        || body.proof.tool != "read"
+        || body.proof.call_id != proof["call_id"]
+        || body.proof.call_seq != proof["call_seq"]
+        || body.proof.result_id != proof["result_id"]
+        || body.proof.result_seq != proof["result_seq"]
+        || body.proof.assignment.ticket_id != proof["assignment"]["ticket_id"]
+        || body.proof.assignment.assignment_id != proof["assignment"]["assignment_id"]
+        || body.proof.session.session_id != proof["session"]["session_id"]
+        || body.proof.session.protocol != proof["session"]["protocol"]
+        || body.summary_sha256 != proof["summary_sha256"]
+    {
+        bail!(
+            "v2 read body must match the exact Assignment, source, tool result and summary proof"
+        );
+    }
+    sha_text(&body.source.sha256, "source.sha256")?;
+    ordinary_source_path(&body.source.relative_path)?;
+    if body.source.size_bytes > 65_536 {
+        bail!("v2 source exceeds its bounded independent reread size");
+    }
+    ordered_event(
+        body.proof.call_seq,
+        body.proof.result_seq,
+        proof["session"]["observed_seq"]
+            .as_u64()
+            .context("session.observed_seq is required")?,
+    )?;
+    uuid_text(&body.proof.session.session_id, "proof session.session_id")?;
+    assignment_link(&body.assignment)
+}
+
+fn validate_summary(
+    summary: &ReadSummaryBody,
+    result_seq: u64,
+    observed_seq: Option<u64>,
+    declared_sha256: &str,
+) -> Result<()> {
+    if summary.text.trim().is_empty()
+        || summary.text.len() > 64_000
+        || summary.messages.is_empty()
+        || summary.messages.len() > 32
+    {
+        bail!("v2 summary needs 1..=32 ordinary assistant messages and bounded nonempty text");
+    }
+    let actual = crate::sha256(summary.text.as_bytes());
+    sha_text(declared_sha256, "summary_sha256")?;
+    if actual != declared_sha256 {
+        bail!(
+            "summary_sha256 must be recomputed from the actual Artifact summary, not self-declared"
+        );
+    }
+    let observed = observed_seq.context("observed_seq is required for v2 summary evidence")?;
+    if observed > (1_u64 << 53) - 1 {
+        bail!("observed_seq must be a safe integer");
+    }
+    for message in &summary.messages {
+        tool_id_text(&message.message_id, "summary.message_id")?;
+        if message.seq <= result_seq || message.seq > observed || message.seq > (1_u64 << 53) - 1 {
+            bail!("summary messages must follow the ToolResult within the same observed Session window");
+        }
+    }
+    if summary
+        .messages
+        .windows(2)
+        .any(|pair| pair[0].seq >= pair[1].seq)
+    {
+        bail!("summary message sequence must be strictly increasing");
+    }
     Ok(())
 }
 
@@ -416,15 +688,23 @@ fn validate_read_outcome(
     if row["origin_node_id"] != assignment["node_id"]
         || row["ticket_id"] != ticket_id
         || row["assignment_id"] != assignment_id
-        || state != "succeeded"
+        || !matches!(state, "succeeded" | "budget_exceeded")
     {
         bail!("read evidence must belong to the same successful assignment and Node");
     }
     let ticket = store
         .get("tickets", ticket_id)?
         .context("read Ticket not found")?;
-    if ticket["kind"] != "read_summary" || ticket["relative_path"] != "input.txt" {
-        bail!("public read evidence requires the currently supported read_summary/input.txt scope");
+    let v2 = proof["schema"] == "loom.read-provenance.v2";
+    let expected_path = if v2 { "relative_path" } else { "path" };
+    if ticket["kind"] != "read_summary" || ticket["relative_path"] != proof[expected_path] {
+        bail!("public read evidence requires the exact read_summary ProjectBinding-relative path");
+    }
+    if v2
+        && (proof["assignment"]["ticket_id"] != ticket_id
+            || proof["assignment"]["assignment_id"] != assignment_id)
+    {
+        bail!("v2 read evidence cannot cross its Ticket or Assignment boundary");
     }
     let bytes = verification_artifact(store, row)?;
     validate_read_artifact(&proof, &bytes)?;
@@ -455,10 +735,47 @@ fn validate_read_outcome(
     if session_ref.observed_seq < proof["result_seq"].as_u64().unwrap_or(u64::MAX) {
         bail!("read report's observed sequence cannot predate the actual tool result");
     }
+    if v2 {
+        let links = store.query(
+            "SELECT session_ref FROM messages WHERE ticket_id=?1 AND kind='session_link' ORDER BY created_at,id",
+            rusqlite::params![ticket_id],
+        )?;
+        let linked = links.iter().any(|row| {
+            row["session_ref"]
+                .as_str()
+                .and_then(|text| serde_json::from_str::<Value>(text).ok())
+                .is_some_and(|link| {
+                    link["session_id"] == proof["session"]["session_id"]
+                        && link["harness"] == proof["session"]["harness"]
+                        && link["host_api"] == proof["session"]["host_api"]
+                        && link["protocol"] == proof["session"]["protocol"]
+                })
+        });
+        if !linked {
+            bail!("v2 read proof needs the same Ticket's already accepted ordinary Session link");
+        }
+        let body: ReadArtifactBodyV2 = decode(
+            serde_json::from_slice::<Value>(&bytes).context("stored v2 read bytes must be JSON")?,
+            "stored v2 read body",
+        )?;
+        let last_summary_seq = body
+            .summary
+            .messages
+            .iter()
+            .map(|item| item.seq)
+            .max()
+            .unwrap_or(u64::MAX);
+        if session_ref.observed_seq < last_summary_seq {
+            bail!("read report's observed sequence cannot predate its ordinary assistant summary");
+        }
+    }
     Ok(())
 }
 
 pub fn projection(value: &Value) -> Result<Option<Value>> {
+    if let Some(projected) = crate::ordinary_code_evidence::projection(value)? {
+        return Ok(Some(projected));
+    }
     // These are different public proof namespaces. Do not attempt legacy code
     // interpretation for a read-only Artifact; it must use read_projection.
     if value
@@ -601,20 +918,78 @@ fn validate_common(
     Ok(())
 }
 
-fn validate_session(session: &SessionEvidence) -> Result<()> {
-    // Exact allowlist for this deliberately bounded fixture, not arbitrary
-    // semver/provider support or a new public SDK compatibility declaration.
-    const REVIEWED_FIXTURE_HOSTS: [&str; 2] = ["0.2.2-rc.3", "0.2.2-rc.5"];
+/// DSH host evidence accepts the reviewed public protocol's semantic range.
+/// The plugin separately verifies the actual public Agent/Session/LLM surfaces;
+/// this controller check never treats a version string as execution evidence.
+fn compatible_dsh_host(value: &str) -> bool {
+    if value.is_empty() || value.len() > 80 {
+        return false;
+    }
+    let mut parts = value.split('+');
+    let without_build = parts.next().unwrap_or_default();
+    let build = parts.next();
+    if parts.next().is_some()
+        || build.is_some_and(|build| {
+            build.is_empty()
+                || !build.split('.').all(|part| {
+                    !part.is_empty()
+                        && part
+                            .bytes()
+                            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
+                })
+        })
+    {
+        return false;
+    }
+    let (core, prerelease) = without_build
+        .split_once('-')
+        .map_or((without_build, None), |(core, pre)| (core, Some(pre)));
+    let parts: Vec<_> = core.split('.').collect();
+    if parts.len() != 3
+        || parts.iter().any(|part| {
+            part.is_empty()
+                || (part.len() > 1 && part.starts_with('0'))
+                || !part.bytes().all(|byte| byte.is_ascii_digit())
+        })
+    {
+        return false;
+    }
+    let numbers: Vec<u64> = parts.iter().filter_map(|part| part.parse().ok()).collect();
+    if numbers.len() != 3 || numbers[0] != 0 || numbers[1] != 2 || numbers[2] < 2 {
+        return false;
+    }
+    if numbers[2] > 2 {
+        return prerelease.is_none_or(|pre| {
+            !pre.is_empty()
+                && pre.split('.').all(|part| {
+                    !part.is_empty()
+                        && part
+                            .bytes()
+                            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
+                })
+        });
+    }
+    prerelease.is_none_or(|pre| {
+        pre.strip_prefix("rc.")
+            .filter(|number| !number.is_empty() && (number.len() == 1 || !number.starts_with('0')))
+            .and_then(|number| number.parse::<u64>().ok())
+            .is_some_and(|number| number >= 3)
+    })
+}
+
+pub(crate) fn validate_session(session: &SessionEvidence) -> Result<()> {
     if session.harness != "dsh"
-        || !REVIEWED_FIXTURE_HOSTS.contains(&session.host_api.as_str())
+        || !compatible_dsh_host(&session.host_api)
         || session.protocol != "dsh-session-log"
     {
-        bail!("session requires the fixed reviewed harness, host_api and protocol");
+        bail!(
+            "session requires a compatible DSH semantic-version host and dsh-session-log protocol"
+        );
     }
     uuid_text(&session.session_id, "session.session_id")
 }
 
-fn ordered_event(call_seq: u64, result_seq: u64, observed_seq: u64) -> Result<()> {
+pub(crate) fn ordered_event(call_seq: u64, result_seq: u64, observed_seq: u64) -> Result<()> {
     const MAX_SAFE: u64 = (1_u64 << 53) - 1;
     if [call_seq, result_seq, observed_seq]
         .into_iter()
@@ -734,7 +1109,7 @@ fn session(value: &Value) -> Result<SessionEvidence> {
 fn tool_id(record: &Value, field: &str) -> Result<()> {
     tool_id_text(required_string(record, field)?, field)
 }
-fn tool_id_text(value: &str, field: &str) -> Result<()> {
+pub(crate) fn tool_id_text(value: &str, field: &str) -> Result<()> {
     if value.is_empty()
         || value.len() > 128
         || !value
@@ -748,14 +1123,14 @@ fn tool_id_text(value: &str, field: &str) -> Result<()> {
 fn uuid(record: &Value, field: &str) -> Result<()> {
     uuid_text(required_string(record, field)?, field)
 }
-fn uuid_text(value: &str, field: &str) -> Result<()> {
+pub(crate) fn uuid_text(value: &str, field: &str) -> Result<()> {
     uuid::Uuid::parse_str(value).with_context(|| format!("{field} must be a real UUID"))?;
     Ok(())
 }
 fn sha(record: &Value, field: &str) -> Result<()> {
     sha_text(required_string(record, field)?, field)
 }
-fn sha_text(value: &str, field: &str) -> Result<()> {
+pub(crate) fn sha_text(value: &str, field: &str) -> Result<()> {
     if value.len() != 64
         || !value
             .bytes()
@@ -834,7 +1209,7 @@ fn validate_legacy_outcome(
         rusqlite::params![ticket_id, assignment_id],
     )?;
     let assignment = store.query(
-        "SELECT node_id,attempt FROM assignments WHERE id=?1 AND ticket_id=?2",
+        "SELECT node_id,attempt,lease_epoch FROM assignments WHERE id=?1 AND ticket_id=?2",
         rusqlite::params![assignment_id, ticket_id],
     )?;
     let assignment = assignment.first();
@@ -856,8 +1231,11 @@ fn validate_legacy_outcome(
     }
     let mut projected = Vec::new();
     let mut read = Vec::new();
+    let mut ordinary = Vec::new();
     for row in scoped {
-        if read_projection(&row)?.is_some() {
+        if crate::ordinary_code_evidence::projection(&row)?.is_some() {
+            ordinary.push(row);
+        } else if read_projection(&row)?.is_some() {
             if projection(&row)?.is_some() {
                 bail!("a single Artifact cannot mix read and edit proof namespaces");
             }
@@ -865,6 +1243,30 @@ fn validate_legacy_outcome(
         } else if projection(&row)?.is_some() {
             projected.push(row);
         }
+    }
+    if !ordinary.is_empty() {
+        if !projected.is_empty() || !read.is_empty() {
+            bail!("ordinary v2 proof cannot be mixed with fixture/read proof in one Report");
+        }
+        let node = assignment
+            .and_then(|row| row["node_id"].as_str())
+            .context("ordinary v2 Assignment Node scope is invalid")?;
+        let epoch = assignment
+            .and_then(|row| row["lease_epoch"].as_i64())
+            .context("ordinary v2 Assignment Lease epoch is invalid")?;
+        return crate::ordinary_code_evidence::validate_outcome(
+            store,
+            ticket_id,
+            assignment_id,
+            node,
+            epoch,
+            &ordinary,
+            artifact_ids,
+            effects,
+            state,
+            cancel_acknowledged,
+            report_evidence,
+        );
     }
     if !read.is_empty() {
         if !projected.is_empty() {
@@ -1065,8 +1467,8 @@ fn validate_legacy_outcome(
         &evidence.verification_artifact_id,
         "verification_artifact_id",
     )?;
-    if (body.passed && !matches!(state, "succeeded" | "unknown"))
-        || (!body.passed && !matches!(state, "failed" | "unknown"))
+    if (body.passed && !matches!(state, "succeeded" | "budget_exceeded" | "unknown"))
+        || (!body.passed && !matches!(state, "failed" | "budget_exceeded" | "unknown"))
     {
         bail!("verification exit code and requested Report state disagree");
     }
@@ -1108,6 +1510,24 @@ pub fn can_upload_cancelled_change(
     metadata: &Value,
     bytes: &[u8],
 ) -> Result<bool> {
+    if let Some(serialized) = crate::ordinary_code_evidence::projected_metadata(metadata)? {
+        let proof: Value = serde_json::from_str(&serialized)
+            .context("ordinary v2 cancelled source projection must be valid JSON")?;
+        let epoch = store
+            .get("assignments", assignment_id)?
+            .and_then(|row| row["lease_epoch"].as_i64())
+            .context("ordinary v2 cancelled source needs its Assignment Lease epoch")?;
+        return crate::ordinary_code_evidence::can_upload_cancelled_change(
+            store,
+            ticket_id,
+            assignment_id,
+            node_id,
+            epoch,
+            metadata,
+            &proof,
+            bytes,
+        );
+    }
     let Some(serialized) = projected_metadata(metadata)? else {
         return Ok(false);
     };
@@ -1391,7 +1811,12 @@ fn verification_artifact(store: &Store, row: &Value) -> Result<Vec<u8>> {
     code_artifact(store, row, "verification", 128 * 1024)
 }
 
-fn code_artifact(store: &Store, row: &Value, label: &str, max_bytes: u64) -> Result<Vec<u8>> {
+pub(crate) fn code_artifact(
+    store: &Store,
+    row: &Value,
+    label: &str,
+    max_bytes: u64,
+) -> Result<Vec<u8>> {
     let storage = row["storage_name"]
         .as_str()
         .with_context(|| format!("{label} storage_name is required"))?;
@@ -1631,7 +2056,7 @@ mod tests {
             },
             {
                 let mut v = public.clone();
-                v["session"]["host_api"] = "0.2.2-rc.4".into();
+                v["session"]["host_api"] = "0.3.0-alpha.1".into();
                 v
             },
         ] {
@@ -1698,6 +2123,28 @@ mod tests {
             &json!([report_ref]),
         );
         assert!(accepted.is_ok(), "valid read report rejected: {accepted:?}");
+        validate_outcome_with_evidence(
+            &store,
+            "ticket",
+            "assignment",
+            &[json!(artifact_id)],
+            &[],
+            "budget_exceeded",
+            false,
+            &json!([report_ref.clone()]),
+        )
+        .unwrap();
+        assert!(validate_outcome_with_evidence(
+            &store,
+            "ticket",
+            "assignment",
+            &[json!(artifact_id)],
+            &[json!({"status":"confirmed"})],
+            "budget_exceeded",
+            false,
+            &json!([report_ref.clone()]),
+        )
+        .is_err());
         let stale = SessionEvidence {
             observed_seq: 0,
             ..report_ref.clone()
@@ -1777,14 +2224,181 @@ mod tests {
     }
 
     #[test]
-    fn session_host_api_is_bounded_to_independently_reviewed_fixture_versions() {
-        for version in ["0.2.2-rc.3", "0.2.2-rc.5"] {
+    fn ordinary_read_v2_binds_artifact_report_assignment_and_accepted_session_link() {
+        let ticket_id = "tkt-ordinary-v2";
+        let assignment_id = "asg-ordinary-v2";
+        let summary = "Alpha adds auditable local artifacts. Beta remains a draft.";
+        let relative_path = "docs/source.md";
+        let source = b"# release\nAlpha adds auditable local artifacts.\nBeta remains a draft.\n";
+        let source_sha = crate::sha256(source);
+        let summary_sha = crate::sha256(summary.as_bytes());
+        let link = json!({"ticket_id":ticket_id,"assignment_id":assignment_id});
+        let evidence = || {
+            json!({
+                "schema":"loom.read-evidence.v2", "type":"dsh-tool-result", "tool":"read",
+                "call_id":"ordinary-call", "call_seq":10, "result_id":"ordinary-result", "result_seq":11,
+                "session":session(17), "assignment":link,
+                "relative_path":relative_path, "sha256":source_sha, "size_bytes":source.len(),
+                "read_observed":true, "result_complete":true, "raw_artifact_published":false,
+                "summary_sha256":summary_sha,
+            })
+        };
+        let metadata = json!({"evidence":[evidence()]});
+        let projected = projected_metadata(&metadata).unwrap().unwrap();
+        assert!(!projected.contains("arguments"));
+        assert!(!projected.contains("private transcript"));
+        let proof: Value = serde_json::from_str(&projected).unwrap();
+        assert_eq!(proof["schema"], "loom.read-provenance.v2");
+        assert!(read_projection(&json!({"read_evidence_json":&proof}))
+            .unwrap()
+            .is_some());
+        let body = json!({
+            "schema":"loom.read-evidence.v2", "assignment":link,
+            "source":{"schema":"loom.read-source.v2", "relative_path":relative_path,
+                "sha256":source_sha, "size_bytes":source.len()},
+            "summary":{"text":summary,"messages":[{"message_id":"summary-message","seq":14}]},
+            "read_observed":true, "result_complete":true, "raw_artifact_published":false,
+            "proof":{"schema":"loom.read-proof.v2", "tool":"read", "call_id":"ordinary-call", "call_seq":10,
+                "result_id":"ordinary-result", "result_seq":11,
+                "session":{"session_id":SESSION,"protocol":"dsh-session-log"}, "assignment":link},
+            "summary_sha256":summary_sha,
+        });
+        validate_read_artifact(&proof, &serde_json::to_vec_pretty(&body).unwrap()).unwrap();
+
+        let directory = tempfile::tempdir().unwrap();
+        let store = Store::open(directory.path()).unwrap();
+        let now = crate::now();
+        store.conn().execute("INSERT INTO projects(id,name,root,mode,version,created_at,inventory) VALUES('project','read','fixture','read_only',1,?1,'{}')", [&now]).unwrap();
+        store.conn().execute("INSERT INTO grants(id,project_id,node_id,worker_id,installation_id,operations,version,digest,created_at) VALUES('grant','project','node','default','installation','[\"read\"]',1,'digest',?1)", [&now]).unwrap();
+        store.conn().execute("INSERT INTO tickets(id,project_id,objective,kind,relative_path,content,status,grant_id,grant_digest,node_id,installation_id,worker_id,attempt,created_at,updated_at) VALUES(?1,'project','Read one ordinary source','read_summary',?2,NULL,'running','grant','digest','node','installation','default',1,?3,?3)", rusqlite::params![ticket_id,relative_path,now]).unwrap();
+        store.conn().execute("INSERT INTO assignments(id,ticket_id,node_id,worker_id,attempt,lease_id,lease_epoch,lease_expires_at,created_at) VALUES(?1,?2,'node','default',1,'lease',1,'2099-01-01T00:00:00Z',?3)", rusqlite::params![assignment_id,ticket_id,now]).unwrap();
+        store.conn().execute("INSERT INTO messages(id,ticket_id,sender,recipient,kind,content,session_ref,visibility,created_at,request_id) VALUES('ordinary-link',?1,'worker','concierge','session_link','Bound Session',?2,'summary',?3,'ordinary-event')", rusqlite::params![ticket_id,serde_json::to_string(&session(3)).unwrap(),now]).unwrap();
+        let bytes = serde_json::to_vec_pretty(&body).unwrap();
+        let artifact_id = CHANGE_ID;
+        std::fs::write(
+            directory
+                .path()
+                .join("artifacts")
+                .join(format!("{artifact_id}.artifact")),
+            &bytes,
+        )
+        .unwrap();
+        store.conn().execute("INSERT INTO artifacts(id,ticket_id,assignment_id,origin_node_id,name,media_type,size_bytes,sha256,storage_name,location,lineage,created_at,read_evidence_json) VALUES(?1,?2,?3,'node',?4,'application/json',?5,?6,?7,'loom://artifact/x','[]',?8,?9)", rusqlite::params![artifact_id,ticket_id,assignment_id,format!("read-evidence-{assignment_id}.json"),bytes.len(),crate::sha256(&bytes),format!("{artifact_id}.artifact"),now,projected]).unwrap();
+        let accepts = |report_session: Value| {
+            validate_outcome_with_evidence(
+                &store,
+                ticket_id,
+                assignment_id,
+                &[json!(artifact_id)],
+                &[],
+                "succeeded",
+                false,
+                &json!([report_session]),
+            )
+        };
+        accepts(session(17)).unwrap();
+        assert!(
+            accepts(session(13)).is_err(),
+            "Report cannot predate the actual assistant summary"
+        );
+        let mut other_session = session(17);
+        other_session["session_id"] = json!(VERIFY_ID);
+        assert!(
+            accepts(other_session).is_err(),
+            "cross-Session Report cannot borrow source lineage"
+        );
+
+        for mutate in [
+            (|value: &mut Value| value["assignment"]["ticket_id"] = json!("other-ticket"))
+                as fn(&mut Value),
+            |value| value["proof"]["result_seq"] = json!(10),
+            |value| value["summary"]["messages"][0]["seq"] = json!(10),
+            |value| value["summary_sha256"] = json!("b".repeat(64)),
+            |value| value["result_complete"] = json!(false),
+            |value| value["arguments"] = json!({"file_path":"/private/input"}),
+        ] {
+            let mut invalid = body.clone();
+            mutate(&mut invalid);
+            assert!(
+                validate_read_artifact(&proof, &serde_json::to_vec(&invalid).unwrap()).is_err()
+            );
+        }
+        for mutate in [
+            (|value: &mut Value| value["relative_path"] = json!("../outside.md")) as fn(&mut Value),
+            |value| value["tool"] = json!("loom_fixture_inspect"),
+        ] {
+            let mut invalid = evidence();
+            mutate(&mut invalid);
+            assert!(projected_metadata(&json!({"evidence":[invalid]})).is_err());
+        }
+        let mut wrong_assignment_proof = proof.clone();
+        wrong_assignment_proof["assignment"]["assignment_id"] = json!("other-assignment");
+        assert!(validate_read_artifact(
+            &wrong_assignment_proof,
+            &serde_json::to_vec(&body).unwrap()
+        )
+        .is_err());
+        let mut wrong_summary_proof = proof.clone();
+        wrong_summary_proof["summary_sha256"] = json!("b".repeat(64));
+        assert!(
+            validate_read_artifact(&wrong_summary_proof, &serde_json::to_vec(&body).unwrap())
+                .is_err()
+        );
+
+        store
+            .conn()
+            .execute("DELETE FROM messages WHERE id='ordinary-link'", [])
+            .unwrap();
+        assert!(
+            accepts(session(17)).is_err(),
+            "Session evidence must already be accepted on the same Ticket"
+        );
+        store.conn().execute("INSERT INTO messages(id,ticket_id,sender,recipient,kind,content,session_ref,visibility,created_at,request_id) VALUES('cross-ticket-link','other-ticket','worker','concierge','session_link','Wrong scope',?1,'summary',?2,'other-event')", rusqlite::params![serde_json::to_string(&session(3)).unwrap(),now]).unwrap();
+        assert!(accepts(session(17)).is_err());
+        store
+            .conn()
+            .execute(
+                "UPDATE messages SET ticket_id=?1 WHERE id='cross-ticket-link'",
+                [ticket_id],
+            )
+            .unwrap();
+        store
+            .conn()
+            .execute(
+                "UPDATE tickets SET relative_path='other.md' WHERE id=?1",
+                [ticket_id],
+            )
+            .unwrap();
+        assert!(
+            accepts(session(17)).is_err(),
+            "Ticket and actual source relative_path must match"
+        );
+    }
+
+    #[test]
+    fn session_host_api_uses_the_public_semantic_version_range() {
+        for version in [
+            "0.2.2-rc.3",
+            "0.2.2-rc.4",
+            "0.2.2-rc.10",
+            "0.2.2",
+            "0.2.3",
+            "0.2.3-alpha.1",
+        ] {
             let mut input = session(12);
             input["host_api"] = json!(version);
             let parsed: SessionEvidence = decode(input, "reviewed host version").unwrap();
             validate_session(&parsed).unwrap();
         }
-        for version in ["0.2.2-rc.4", "0.2.3", "", "https://private.invalid"] {
+        for version in [
+            "0.2.2-rc.2",
+            "0.3.0-alpha.1",
+            "0.3.0",
+            "0.2.2+",
+            "0.2.2+build+meta",
+            "",
+            "https://private.invalid",
+        ] {
             assert!(
                 validate_session(&SessionEvidence {
                     harness: "dsh".into(),
@@ -1971,7 +2585,7 @@ mod tests {
             }),
             ("wrong host api", {
                 let mut v = change();
-                v["session"]["host_api"] = json!("0.2.2-rc.4");
+                v["session"]["host_api"] = json!("0.3.0");
                 v
             }),
             ("unknown session key", {
@@ -2035,6 +2649,77 @@ mod tests {
             projection(&json!({"code_evidence_json": &verification})).unwrap(),
             Some(verification)
         );
+    }
+
+    #[test]
+    fn budget_exceeded_preserves_passed_verification_and_confirmed_effect_facts() {
+        let (_directory, store) = fixture(true);
+        validate_outcome(
+            &store,
+            "ticket",
+            "assignment",
+            &ids(),
+            &effects(0),
+            "budget_exceeded",
+            false,
+        )
+        .unwrap();
+
+        let (_directory, store) = fixture(true);
+        let mut unknown_effect = effects(0);
+        unknown_effect[0]["status"] = json!("unknown");
+        assert!(validate_outcome(
+            &store,
+            "ticket",
+            "assignment",
+            &ids(),
+            &unknown_effect,
+            "budget_exceeded",
+            false,
+        )
+        .is_err());
+
+        let (_directory, store) = fixture(false);
+        validate_outcome(
+            &store,
+            "ticket",
+            "assignment",
+            &ids(),
+            &effects(1),
+            "budget_exceeded",
+            false,
+        )
+        .unwrap();
+        assert!(validate_outcome(
+            &store,
+            "ticket",
+            "assignment",
+            &ids(),
+            &effects(1),
+            "succeeded",
+            false,
+        )
+        .is_err());
+        assert!(validate_outcome(
+            &store,
+            "ticket",
+            "assignment",
+            &ids(),
+            &effects(1),
+            "unknown",
+            false,
+        )
+        .is_err());
+        validate_outcome(
+            &store,
+            "ticket",
+            "assignment",
+            &ids(),
+            &effects(1),
+            "failed",
+            false,
+        )
+        .unwrap();
     }
 
     #[test]

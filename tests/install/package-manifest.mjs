@@ -108,7 +108,7 @@ async function main() {
   assert.deepEqual(await healthySnapshot(), previous)
 
   const migrated = await clientDoctor()
-  assert.equal(migrated.schema_version, 16)
+  assert.equal(migrated.schema_version, 17)
   assert.equal(migrated.audit_valid, true)
   console.log(JSON.stringify({
     overall: 'PASS', scope: 'real_local_package_manifest_and_binary_read_only_verification',

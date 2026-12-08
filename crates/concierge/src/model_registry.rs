@@ -24,7 +24,7 @@ fn unknown(message: &'static str) -> ApiError {
 fn policy() -> Value {
     json!({
         "schema":"loom.model-registry.v1", "supported_source":"model_descriptor_complete_proof_artifact",
-        "supported_provider":"fixture-local-text", "activation":false,
+        "provider_selection":"explicit_descriptor_and_observed_route", "activation":false,
         "executable":false, "generation_observed":false, "runtime_executed":false,
         "placement_operation":"place_model", "location":"local_only",
         "authorize_does_not_install_or_execute":true,
@@ -72,6 +72,22 @@ struct GrantInput {
     installation_id: Option<String>,
     reviewed_sha256: String,
 }
+fn public_model_name(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 160
+        && value.chars().next().is_some_and(|c| c.is_ascii_lowercase())
+        && value
+            .chars()
+            .last()
+            .is_some_and(|c| c.is_ascii_alphanumeric())
+        && value.chars().all(|c| {
+            c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '-' | '_' | '.' | ':')
+        })
+        && !["token", "secret", "api_key", "password", "credential"]
+            .iter()
+            .any(|part| value.contains(part))
+}
+
 fn bounded_id(value: &str) -> Result<&str, ApiError> {
     if !value.is_empty()
         && value.len() <= 128
@@ -254,8 +270,8 @@ fn descriptor_sha_actual(
         )
     })?;
     if descriptor.schema != "loom.model-descriptor.v1"
-        || descriptor.provider != "fixture-local-text"
-        || descriptor.revision != "v1"
+        || !public_model_name(&descriptor.provider)
+        || !public_model_name(&descriptor.revision)
         || descriptor.input_modalities != ["text"]
         || !descriptor.local_only
         || descriptor.relative_path != "model.json"
@@ -269,7 +285,7 @@ fn descriptor_sha_actual(
     {
         return Err(denied(
             "unsupported_descriptor",
-            "Only the local-only text fixture v1 descriptor is supported",
+            "Only a bounded local-only text descriptor with an explicit provider and revision is supported",
         ));
     }
     if descriptor.source_document.len() > MAX_BYTES as usize
@@ -288,8 +304,8 @@ fn descriptor_sha_actual(
             )
         })?;
     if source.schema != "loom.model-descriptor.v1"
-        || source.provider != "fixture-local-text"
-        || source.revision != "v1"
+        || !public_model_name(&source.provider)
+        || !public_model_name(&source.revision)
         || source.input_modalities != ["text"]
         || !source.local_only
         || source.schema != descriptor.schema
@@ -370,10 +386,10 @@ fn verified_artifact_bytes(store: &Store, artifact: &Value) -> Result<Vec<u8>, A
     }
     Ok(bytes)
 }
-fn descriptor_json(_descriptor: &Descriptor) -> Value {
+fn descriptor_json(descriptor: &Descriptor) -> Value {
     json!({
-        "schema":"loom.model-descriptor.v1", "provider":"fixture-local-text", "revision":"v1",
-        "input_modalities":["text"], "local_only":true,
+        "schema":descriptor.schema, "provider":descriptor.provider, "revision":descriptor.revision,
+        "input_modalities":descriptor.input_modalities, "local_only":descriptor.local_only,
         "media_type":"application/vnd.loom.text-model-descriptor+json"
     })
 }
@@ -434,13 +450,18 @@ pub(crate) fn register(store: &mut Store, body: &Value) -> Result<Value, ApiErro
     }
     let id = crate::id("model");
     let time = crate::now();
+    let name = format!(
+        "{}-text-descriptor",
+        descriptor["provider"].as_str().unwrap_or("model")
+    );
+    let revision = descriptor["revision"].as_str().unwrap_or_default();
     let transaction = mutable(store)?;
-    transaction.execute("INSERT INTO models(id,name,revision,location,placement_policy,status,created_at,updated_at,node_id,installation_id,worker_id,project_id,source_ticket_id,source_artifact_id,descriptor_json,descriptor_sha256,source_kind,assignment_digest,source_assignment_id) VALUES(?1,'fixture-text-descriptor','v1','local_only','place_model','registered',?2,?2,?3,?4,?5,?6,?7,?8,?9,?10,'explicit_local_artifact_descriptor',?11,?12)", params![id,time,metadata["node_id"].as_str().unwrap_or_default(),metadata["installation_id"].as_str().unwrap_or_default(),metadata["worker_id"].as_str().unwrap_or_default(),metadata["project_id"].as_str().unwrap_or_default(),input.source_ticket_id,input.source_artifact_id,descriptor.to_string(),actual_sha,assignment_digest,metadata["source_assignment_id"].as_str().unwrap_or_default()])?;
+    transaction.execute("INSERT INTO models(id,name,revision,location,placement_policy,status,created_at,updated_at,node_id,installation_id,worker_id,project_id,source_ticket_id,source_artifact_id,descriptor_json,descriptor_sha256,source_kind,assignment_digest,source_assignment_id) VALUES(?1,?2,?3,'local_only','place_model','registered',?4,?4,?5,?6,?7,?8,?9,?10,?11,?12,'explicit_local_artifact_descriptor',?13,?14)", params![id,name,revision,time,metadata["node_id"].as_str().unwrap_or_default(),metadata["installation_id"].as_str().unwrap_or_default(),metadata["worker_id"].as_str().unwrap_or_default(),metadata["project_id"].as_str().unwrap_or_default(),input.source_ticket_id,input.source_artifact_id,descriptor.to_string(),actual_sha,assignment_digest,metadata["source_assignment_id"].as_str().unwrap_or_default()])?;
     audit_tx_plan(
         &transaction,
         "client",
         "model.descriptor.registered",
-        &json!({"model_id":id,"source_ticket_id":input.source_ticket_id,"source_artifact_id":input.source_artifact_id,"descriptor_sha256":actual_sha,"source_assignment_id":metadata["source_assignment_id"],"source_assignment_digest":assignment_digest,"provider":"fixture-local-text","revision":"v1"}),
+        &json!({"model_id":id,"source_ticket_id":input.source_ticket_id,"source_artifact_id":input.source_artifact_id,"descriptor_sha256":actual_sha,"source_assignment_id":metadata["source_assignment_id"],"source_assignment_digest":assignment_digest,"provider":descriptor["provider"],"revision":descriptor["revision"]}),
     )?;
     transaction.commit().map_err(|_| {
         conflict(
@@ -801,13 +822,14 @@ pub(crate) fn bound_for_invocation(store: &Store, assignment: &Value) -> Result<
             "Binding must match a real separate model_text Ticket/Assignment and installed Worker scope",
         ));
     }
-    // These are the fixed provider route, never arbitrary request-provider input.
-    if assignment["provider"].as_str() != Some("loom-stub")
-        || assignment["model"].as_str() != Some("loom-stub-v1")
-    {
+    // The immutable Assignment selects one bounded public route; the registered
+    // descriptor and the fresh Host observation must both match that exact route.
+    let provider = assignment["provider"].as_str().unwrap_or_default();
+    let selected_model = assignment["model"].as_str().unwrap_or_default();
+    if !public_model_name(provider) || !public_model_name(selected_model) {
         return Err(denied(
             "unsupported_model_route",
-            "This binding is only for the fixed loom-stub/loom-stub-v1 text route",
+            "The invocation must name bounded public provider/model identifiers",
         ));
     }
     let model = model(store, &binding.model_id)?;
@@ -838,8 +860,6 @@ pub(crate) fn bound_for_invocation(store: &Store, assignment: &Value) -> Result<
             ));
         }
     }
-    // The checked descriptor remains a local-only v1 text fixture. Its body
-    // provider is deliberately distinct from the SDK's loom-stub model route.
     let descriptor: Value = serde_json::from_str(
         model["descriptor_json"].as_str().unwrap_or_default(),
     )
@@ -849,16 +869,16 @@ pub(crate) fn bound_for_invocation(store: &Store, assignment: &Value) -> Result<
             "Stored descriptor cannot be read",
         )
     })?;
-    if descriptor
-        != json!({
-            "schema":"loom.model-descriptor.v1", "provider":"fixture-local-text", "revision":"v1",
-            "input_modalities":["text"], "local_only":true,
-            "media_type":"application/vnd.loom.text-model-descriptor+json"
-        })
+    if descriptor["schema"] != "loom.model-descriptor.v1"
+        || descriptor["provider"].as_str() != Some(provider)
+        || descriptor["revision"] != model["revision"]
+        || descriptor["input_modalities"] != json!(["text"])
+        || descriptor["local_only"] != true
+        || descriptor["media_type"] != "application/vnd.loom.text-model-descriptor+json"
     {
         return Err(denied(
             "unsupported_descriptor",
-            "Only the registered local text descriptor v1 can bind the fixture route",
+            "The registered local text descriptor must match the exact invocation provider and revision",
         ));
     }
     let artifact = store
@@ -987,12 +1007,14 @@ pub(crate) fn bound_for_invocation(store: &Store, assignment: &Value) -> Result<
             "Binding must identify the one active authorized local placement receipt",
         ));
     }
-    verify_current_adapter_observation(
+    verify_current_adapter_observation_for_route(
         store,
         &binding.node_id,
         &binding.installation_id,
         &binding.worker_id,
         &grant,
+        provider,
+        selected_model,
     )?;
     Ok(json!({
         "schema":"loom.model-binding.v1",
@@ -1008,14 +1030,37 @@ pub(crate) fn bound_for_invocation(store: &Store, assignment: &Value) -> Result<
     }))
 }
 
-/// Recheck current activity for the same invocation Grant and exact installed
-/// Worker both when proposing a binding and when blessing an Assignment.
+/// Compatibility entry for the existing binding-preview route: with no selector
+/// argument, admit only an unambiguous single current public adapter. The poll path
+/// uses `verify_current_adapter_observation_for_route` with its immutable selector.
+#[allow(dead_code)]
 pub(crate) fn verify_current_adapter_observation(
     store: &Store,
     node_id: &str,
     installation_id: &str,
     worker_id: &str,
     invocation: &Value,
+) -> Result<(), ApiError> {
+    verify_current_adapter_observation_for_route(
+        store,
+        node_id,
+        installation_id,
+        worker_id,
+        invocation,
+        "",
+        "",
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn verify_current_adapter_observation_for_route(
+    store: &Store,
+    node_id: &str,
+    installation_id: &str,
+    worker_id: &str,
+    invocation: &Value,
+    provider: &str,
+    selected_model: &str,
 ) -> Result<(), ApiError> {
     verify_current_node(store, invocation, worker_id)?;
     let catalog = crate::model_inventory::inventory(
@@ -1050,9 +1095,13 @@ pub(crate) fn verify_current_adapter_observation(
     let adapters: Vec<_> = catalog
         .models
         .iter()
-        .filter(|adapter| adapter.provider == "loom-stub" && adapter.model == "loom-stub-v1")
+        .filter(|adapter| {
+            (provider.is_empty() || adapter.provider == provider)
+                && (selected_model.is_empty() || adapter.model == selected_model)
+        })
         .collect();
     if adapters.len() != 1
+        || (provider.is_empty() && catalog.models.len() != 1)
         || !adapters.iter().all(|adapter| {
             adapter.node_id == node_id
                 && adapter.installation_id == installation_id
@@ -1205,7 +1254,7 @@ mod tests {
                 .conn()
                 .query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0))
                 .unwrap(),
-            16
+            17
         );
         assert_eq!(view["source_assignment_digest"], Value::Null);
     }
@@ -1319,9 +1368,12 @@ mod tests {
             );
         }
     }
-    fn fixture() -> Value {
-        let document = json!({"schema":"loom.model-descriptor.v1","provider":"fixture-local-text","revision":"v1","input_modalities":["text"],"local_only":true}).to_string() + "\n";
-        json!({"schema":"loom.model-descriptor.v1","provider":"fixture-local-text","revision":"v1","input_modalities":["text"],"local_only":true,"source_kind":"explicit_local_artifact_descriptor","relative_path":"model.json","source_sha256":crate::sha256(document.as_bytes()),"source_document":document})
+    fn descriptor(provider: &str) -> Value {
+        let document = json!({"schema":"loom.model-descriptor.v1","provider":provider,"revision":"v1","input_modalities":["text"],"local_only":true}).to_string() + "\n";
+        json!({"schema":"loom.model-descriptor.v1","provider":provider,"revision":"v1","input_modalities":["text"],"local_only":true,"source_kind":"explicit_local_artifact_descriptor","relative_path":"model.json","source_sha256":crate::sha256(document.as_bytes()),"source_document":document})
+    }
+    fn binding_fixture() -> Value {
+        descriptor("loom-stub")
     }
     struct Authorized {
         _dir: tempfile::TempDir,
@@ -1331,7 +1383,7 @@ mod tests {
         place_input: Value,
     }
     fn authorized_fixture() -> Authorized {
-        let (dir, mut store, input) = verified_source(fixture());
+        let (dir, mut store, input) = verified_source(binding_fixture());
         let created = register(&mut store, &input).unwrap();
         let model_id = created["model"]["id"].as_str().unwrap().to_owned();
         store.conn().execute("INSERT INTO grants(id,project_id,node_id,worker_id,installation_id,operations,version,digest,created_at,project_binding_id) VALUES('placement-grant','project',?1,'default','installation','[\"place_model\"]',1,?3,?2,'binding')", params!["a".repeat(64),crate::now(),crate::sha256(b"test placement Grant digest")]).unwrap();
@@ -1519,8 +1571,8 @@ mod tests {
         )
         .unwrap();
         assert!(bound_for_invocation(&authorized.store, &authorized.assignment).is_err());
-        let source_document = json!({"schema":"loom.model-descriptor.v1","provider":"fixture-local-text","revision":"v1","input_modalities":["text"],"local_only":true}).to_string() + "\n";
-        let outer = json!({"schema":"loom.model-descriptor.v1","provider":"fixture-local-text","revision":"v1","input_modalities":["text"],"local_only":true,"source_kind":"explicit_local_artifact_descriptor","relative_path":"model.json","source_sha256":crate::sha256(source_document.as_bytes()),"source_document":source_document});
+        let source_document = json!({"schema":"loom.model-descriptor.v1","provider":"loom-stub","revision":"v1","input_modalities":["text"],"local_only":true}).to_string() + "\n";
+        let outer = json!({"schema":"loom.model-descriptor.v1","provider":"loom-stub","revision":"v1","input_modalities":["text"],"local_only":true,"source_kind":"explicit_local_artifact_descriptor","relative_path":"model.json","source_sha256":crate::sha256(source_document.as_bytes()),"source_document":source_document});
         let original_bytes = serde_json::to_vec(&outer).unwrap();
         assert_eq!(crate::sha256(&original_bytes), proof_sha);
         std::fs::write(&artifact_path, original_bytes).unwrap();

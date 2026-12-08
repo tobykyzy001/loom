@@ -8,6 +8,7 @@ import { inspectModelCatalog, mergeModelCatalogFacts, emptyModelCatalog } from '
 import { credentialSnapshot } from './credential-broker.js'
 import { admissionFence, sameAuthorizedAssignment } from '../src/admission.js'
 import { fixtureCodeTask } from './code-evidence.js'
+import { budgetGuardFor } from './budget-guard.js'
 
 /** Maps verified DSH Agent events to node Sessions, never treating file as DSH execution. */
 export class DshDispatcher {
@@ -192,10 +193,15 @@ export class DshDispatcher {
       await this.runner.client.acknowledge({ ticketId: assignment.ticket_id, assignmentId: assignment.id,
         leaseEpoch: assignment.lease_epoch, accepted: true })
       const { provenance, modelObservation, textRoute } = this.active.get(assignment.id) || {}
+      const provider = assignment.kind === 'model_text' ? textRoute?.provider : assignment.provider || this.config.provider
+      const model = assignment.kind === 'model_text' ? textRoute?.model : assignment.model || this.config.model
+      // Only the explicit zero-network fixture pair bypasses a missing policy.
+      // Every unresolved or non-deterministic route fails before followup/tools.
+      const deterministic = Boolean(fixtureCodeTask(assignment)) || (provider === 'loom-stub' && model === 'loom-stub-v1')
+      const budgetGuard = budgetGuardFor(assignment, { provider, model, deterministic })
       const operation = () => this.adapter.executeAssignment(assignment, {
         ...(assignment.kind === 'model_text' ? { modelObservation, textRoute } : {}),
-        provider: assignment.kind === 'model_text' ? textRoute?.provider : assignment.provider || this.config.provider,
-        model: assignment.kind === 'model_text' ? textRoute?.model : assignment.model || this.config.model,
+        provider, model, budgetGuard,
         reasoningEffort: this.config.reasoning_effort,
         maxTokens: this.config.max_tokens,
         projectRoot: assignment.grant?.project_root,
@@ -206,10 +212,26 @@ export class DshDispatcher {
             session_seq: session_ref.observed_seq }, kind: 'session_link', summary: 'Loom linked to the existing DSH Session log.' }),
       })
       const digest = sha256(canonical({ assignment_id: assignment.id, kind: assignment.kind, objective: assignment.objective,
+        ...(assignment.budget_version === undefined ? {} : { budget_version: assignment.budget_version }),
         ...(assignment.kind === 'model_text' ? { model_binding: JSON.parse(assignment.content).model_binding,
           grant_digest: assignment.grant_digest, lease_epoch: assignment.lease_epoch } : {}) }))
       return this.runner.state.once(assignment.id, digest, async () => {
-        const result = await operation()
+        let result
+        try { result = await operation() } catch (error) {
+          // An actual SDK terminal/timeout is not the ordinary file executor's error policy.
+          result = { state: ['cancelled', 'unknown', 'failed', 'budget_exceeded'].includes(error?.state) ? error.state : 'unknown',
+            summary: error?.message || 'The observed DSH operation needs reconciliation.',
+            ...(error?.state === 'cancelled' && error?.cancel_acknowledged === undefined ? { cancel_acknowledged: true } : {}),
+            ...(error?.cancel_acknowledged !== undefined ? { cancel_acknowledged: error.cancel_acknowledged } : {}),
+            ...(error?.artifacts ? { artifacts: error.artifacts } : {}),
+            ...(error?.effects ? { effects: error.effects } : {}),
+            ...(error?.stop_boundary ? { stop_boundary: error.stop_boundary } : {}),
+            ...(error?.usage ? { usage: error.usage } : {}),
+            ...(error?.budget_reason ? { budget_reason: error.budget_reason } : {}),
+            ...(error?.budget_guard ? { budget_guard: error.budget_guard } : {}),
+            ...(error?.code ? { code: error.code } : {}),
+            ...(error?.session_ref ? { session_ref: error.session_ref } : {}) }
+        }
         // Normalize BEFORE the sole durable completion commit, including real-byte effects.
         // Never repair this projection by executing another Agent after a restart.
         if (result.state === 'unknown' && result.content) {
@@ -219,7 +241,7 @@ export class DshDispatcher {
           }
           result.content = null
         }
-        if (!result.artifact && result.content && ['succeeded', 'unknown'].includes(result.state)) result.artifact = { artifact_id: stableUUID(`${digest}:loom-dsh-assistant-artifact:v1`), metadata: result.metadata, bytes: result.content }
+        if (!result.artifact && result.content && ['succeeded', 'unknown', 'budget_exceeded'].includes(result.state)) result.artifact = { artifact_id: stableUUID(`${digest}:loom-dsh-assistant-artifact:v1`), metadata: result.metadata, bytes: result.content }
         if (result.artifact) {
           if (typeof result.artifact.artifact_id !== 'string' || !result.artifact.artifact_id) {
             return { ...result, state: 'unknown', summary: 'The observed DSH result lacks its stable Artifact ID; effect reconciliation is required.', artifact: null }

@@ -1,4 +1,4 @@
-import { validateAssignment, CAPABILITIES } from '../src/validation.js'
+import { validateAssignment, CAPABILITIES, FILE_WORK_KINDS } from '../src/validation.js'
 import { canonical, sha256 } from '../src/util.js'
 import { admissionFence, sameAuthorizedAssignment } from '../src/admission.js'
 
@@ -6,7 +6,7 @@ import { admissionFence, sameAuthorizedAssignment } from '../src/admission.js'
 export class LocalFileDispatcher {
   constructor(runner, grantProvider = (assignment) => assignment.grant) {
     this.runner = runner; this.grantProvider = grantProvider
-    this.capabilities = CAPABILITIES
+    this.capabilities = [...CAPABILITIES, ...Object.values(runner.executors || {}).map(executor => executor.kind).filter(Boolean)]
     this.active = new Map()
   }
   async canExecute(assignment) {
@@ -15,7 +15,7 @@ export class LocalFileDispatcher {
       const grant = await this.grantProvider(assignment)
       if (admissionFence(previous, assignment) || (previous && !sameAuthorizedAssignment(previous, assignment))) return false
       validateAssignment(assignment, grant, this.runner.identity)
-      return CAPABILITIES.includes(assignment.kind)
+      return this.capabilities.some(capability => (typeof capability === 'string' ? capability : capability.ticket_kind) === assignment.kind)
     } catch { return false }
   }
   async executeAssignment(assignment) {

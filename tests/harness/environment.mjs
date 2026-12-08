@@ -88,14 +88,17 @@ export async function installBundles({ env, root, cli, executable, bundles, sour
   commands.push({ args: shimArgs, code: shimResult.code, stderr: shimResult.stderr })
   await mkdir(join(root, 'fixture-packages'), { mode: 0o700 })
   // Only the exact Schemastery version shipped by this Host needs an offline forwarding fixture.
-  for (const name of ['stub-provider', 'dsh-loom', 'credential-record']) {
+  for (const name of ['typert-runtime', 'stub-provider', 'dsh-loom', 'credential-record']) {
     const override = sourceOverrides[name]
     if (override !== undefined && (!isAbsolute(override) || override === sep)) throw new Error('Fixture package override must name a specific absolute directory')
     const source = override || join(repository, name === 'dsh-loom' ? 'plugins/dsh-loom' : join('tests/harness/fixtures', name))
     const destination = join(root, 'fixture-packages', name)
     await cp(source, destination, { recursive: true, filter: (path) => !path.includes('/test/') && !path.endsWith('/test') })
   }
-  for (const bundle of bundles) {
+  const requested = [...bundles]
+  const stubIndex = requested.indexOf(join(root, 'fixture-packages', 'stub-provider'))
+  if (stubIndex >= 0 && !requested.includes(join(root, 'fixture-packages', 'typert-runtime'))) requested.splice(stubIndex, 0, join(root, 'fixture-packages', 'typert-runtime'))
+  for (const bundle of [...new Set(requested)]) {
     const args = ['plugin', '--profile', PROFILE, 'add', `file:${bundle}`, '--ignore-scripts', '--store-dir', join(root, 'pnpm-store') ]
     const result = await command(executable, [cli, ...args], { cwd: root, env })
       commands.push({ args, code: result.code, stderr: redact(result.stderr) })
@@ -112,9 +115,11 @@ export async function installBundles({ env, root, cli, executable, bundles, sour
   await chmod(prepared, 0o700)
   const manifest = JSON.parse(await readFile(join(prepared, 'package.json'), 'utf8'))
   const dependencies = Object.keys(manifest.dependencies || {})
-  const credentialBundles = bundles.filter(bundle => bundle.endsWith('/credential-record')).length
-  assert.deepEqual(new Set(dependencies), new Set(['@deepseek-ai/schemastery', '@loom/dsh-fixture-stub-provider', '@loom/dsh-loom',
-    ...(credentialBundles > 0 ? ['@loom-test/credential-record'] : [])]))
+  const credentialBundles = requested.filter(bundle => bundle.endsWith('/credential-record')).length
+  const expected = new Set(['@deepseek-ai/schemastery', '@loom/dsh-loom',
+    ...(requested.some(bundle => bundle.endsWith('/stub-provider')) ? ['@loom/dsh-fixture-stub-provider', '@loom-test/typert-runtime'] : []),
+    ...(credentialBundles > 0 ? ['@loom-test/credential-record'] : [])])
+  assert.deepEqual(new Set(dependencies), expected)
   return { commands, profile: PROFILE, dependencies, root_mode: (await stat(join(root, 'dsh-test-state'))).mode & 0o777 }
 }
 

@@ -1,20 +1,44 @@
 {
   "name": "@loom/dsh-loom",
-  "version": "0.0.0",
+  "version": "0.2.0",
   "private": true,
   "type": "module",
-  "description": "Explicitly configured Loom outbound node scaffold for DSH; real execution uses verified public Agent APIs only and defaults off.",
+  "description": "Connect DSH to a Loom Concierge as an outbound local node for explicitly authorized Agent and bounded file tasks. Disabled by default.",
   "exports": {
     ".": "./index.js",
+    "./client": "./client.js",
+    "./client-config": "./client-config.mjs",
+    "./client-requests": "./client-requests.mjs",
+    "./configuration": "./configuration.js",
+    "./connection-client": "./lib/connection-client.js",
+    "./node-client/*": "./src/*",
     "./lib/*": "./lib/*",
     "./locale/*.json": "./locale/*.json",
     "./icon": "./icon.svg"
   },
-  "files": ["index.js", "cordis.patch.yml", "lib", "src", "locale/*.json", "README.md", "MODEL_INVENTORY.md", "icon.svg"],
-  "engines": { "node": ">=24.9.0", "dsh": "0.2.2-rc.5" },
-  "dsh": { "bundle": { "patch": "./cordis.patch.yml" } },
-  "dependencies": {
-    "@deepseek-ai/schemastery": "3.19.0"
+  "files": ["index.js", "configuration.js", "client.js", "client-config.mjs", "client-locales.json", "client-requests.mjs", "client-view.js", "cordis.patch.yml", "lib", "src", "locale/*.json", "README.md", "REFERENCE.md", "MODEL_INVENTORY.md", "icon.svg"],
+  "engines": { "node": ">=24.9.0", "dsh": ">=0.2.2-rc.3 <0.3.0-0" },
+  "dsh": {
+    "bundle": { "patch": "./cordis.patch.yml" },
+    "client": {
+      "platform": "web",
+      "immediately": true,
+      "inject": ["@deepseek-ai/dsh-client-locale", "@deepseek-ai/dsh-client-ui-settings", "@deepseek-ai/dsh-client-ui-plugin-manager"],
+      "external": ["react", "zod"]
+    }
   },
-  "scripts": { "test": "node --test test/*.test.js" }
+  "dependencies": {
+    "@deepseek-ai/cosmokit": "1.9.0",
+    "@deepseek-ai/schemastery": "3.19.0",
+    "zod": "4.6.6"
+  },
+  "peerDependencies": {
+    "@deepseek-ai/dsh-home-paths": ">=0.2.2-rc.3 <0.3.0-0",
+    "@deepseek-ai/dsh-typert-protocol": ">=0.2.2-rc.3 <0.3.0-0"
+  },
+  "peerDependenciesMeta": {
+    "@deepseek-ai/dsh-home-paths": { "optional": true },
+    "@deepseek-ai/dsh-typert-protocol": { "optional": true }
+  },
+  "scripts": { "test": "node --test test/*.test.js test/*.test.mjs", "check": "node --check index.js && node --check client.js && node --check client-view.js && node --check client-requests.mjs" }
 }

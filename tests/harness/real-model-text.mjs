@@ -43,7 +43,7 @@ try {
   const invoke = await grantPermission(['invoke_text'])
   const grantOnlyReading = await grantPermission(['read'])
   const grantOnlyWriting = await grantPermission(['write'])
-  const descriptor = JSON.stringify({ schema: 'loom.model-descriptor.v1', provider: 'fixture-local-text', revision: 'v1', input_modalities: ['text'], local_only: true }) + '\n'
+  const descriptor = JSON.stringify({ schema: 'loom.model-descriptor.v1', provider: 'loom-stub', revision: 'v1', input_modalities: ['text'], local_only: true }) + '\n'
   await writeFile(join(root, 'project/model.json'), descriptor, { mode: 0o600 })
   const localProof = await admin.post('/api/v1/tickets', { project_id: projectId, node_id: node.id, worker_id: 'default', grant_id: grantOnlyReading.id,
     kind: 'model_descriptor', relative_path: 'model.json', objective: 'Read the bounded source without invoking an agent or model.' })
@@ -59,13 +59,14 @@ try {
   const placeScope = { grant_id: placeGrant.id, worker_id: 'default', node_id: node.id, installation_id: node.installation_id, reviewed_sha256: proofArtifact.sha256 }
   await admin.post(`/api/v1/models/${model.id}/placement-approvals`, placeScope)
   const placement = (await admin.post(`/api/v1/models/${model.id}/place`, placeScope)).placement
+  const testBudget = { max_tokens_per_ticket: 12_000, max_tool_turns: 8, max_retries: 1 }
   const request = (grant_id, override = {}) => admin.post('/api/v1/tickets', { project_id: projectId, node_id: node.id, worker_id: 'default',
-    grant_id, kind: 'model_text', provider: 'loom-stub', model: 'loom-stub-v1', model_id: model.id, placement_id: placement.id, objective: 'Use one bounded text operation for a synthetic flow.', ...override })
+    grant_id, kind: 'model_text', provider: 'loom-stub', model: 'loom-stub-v1', model_id: model.id, placement_id: placement.id, budget_policy: testBudget, objective: 'Use one bounded text operation for a synthetic flow.', ...override })
   for (const grant of [grantOnlyReading, grantOnlyWriting]) {
     await assert.rejects(() => request(grant.id), (error) => error.status === 403 && error.code === 'operation_scope')
   }
-  await assert.rejects(() => request(invoke.id, { model: 'not-registered-or-approved' }), (error) => error.status === 501 && error.code === 'model_unavailable')
-  await assert.rejects(() => request(invoke.id, { provider: 'deepseek' }), (error) => error.status === 501 && error.code === 'model_unavailable')
+  await assert.rejects(() => request(invoke.id, { model: 'not-registered-or-approved' }), (error) => error.status === 403 && error.code === 'current_adapter_observation')
+  await assert.rejects(() => request(invoke.id, { provider: 'deepseek' }), (error) => error.status === 403 && error.code === 'current_adapter_observation')
   log('different Grant/permission/reverse-model paths are rejected before SDK or file effects', { read_grant_denied: true, write_grant_denied: true, foreign_provider_denied: true, no_live_invocation: true })
   const created = await request(invoke.id)
   assert.equal(created.kind, 'model_text')

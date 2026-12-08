@@ -1,0 +1,123 @@
+{
+  "schema": "loom.live-acceptance-result.v1",
+  "run_id": "REPLACE_WITH_RUN_ID",
+  "git_commit": "REPLACE_WITH_TESTED_COMMIT",
+  "triggered_by": "REPLACE_WITH_OPERATOR_OR_CI_RUN_ID",
+  "mode": "live",
+  "overall": "NOT_RUN",
+  "a5_status": "NOT_RUN",
+  "started_at": "REPLACE_WITH_RFC3339_TIMESTAMP",
+  "finished_at": "REPLACE_WITH_RFC3339_TIMESTAMP",
+  "live_execution_started": false,
+  "provider_inference_started": false,
+  "production_profile_used": false,
+  "secret_values_included": false,
+  "provider": null,
+  "model": null,
+  "parameters": {},
+  "versions": {},
+  "budget": {
+    "policy": {},
+    "driver": {},
+    "missing": ["LOOM_LIVE_MAX_COST_PER_TICKET_USD", "LOOM_LIVE_MAX_DAILY_COST_USD"],
+    "invalid": [],
+    "calibrated": false
+  },
+  "actual_usage": {},
+  "conditions": {
+    "live": [],
+    "external": []
+  },
+  "scenarios": [
+    {
+      "scenario_id": "live_document",
+      "status": "NOT_RUN",
+      "attempted": false,
+      "environment": "live_dsh",
+      "not_run_reason": "REPLACE_WITH_MACHINE_READABLE_REASON",
+      "failure_attribution": [],
+      "checks": [],
+      "ticket_ids": [],
+      "artifacts": [],
+      "cancel": { "status": "NOT_RUN" },
+      "restart": { "status": "NOT_RUN" }
+    },
+    {
+      "scenario_id": "live_git_worktree",
+      "status": "NOT_RUN",
+      "attempted": false,
+      "environment": "live_dsh",
+      "not_run_reason": "REPLACE_WITH_MACHINE_READABLE_REASON",
+      "failure_attribution": [],
+      "checks": [],
+      "ticket_ids": [],
+      "artifacts": [],
+      "cancel": { "status": "NOT_RUN" },
+      "restart": { "status": "NOT_RUN" }
+    },
+    {
+      "scenario_id": "slack_real",
+      "status": "NOT_RUN",
+      "attempted": false,
+      "environment": "slack_real",
+      "not_run_reason": "REPLACE_WITH_MACHINE_READABLE_REASON",
+      "failure_attribution": [],
+      "checks": [],
+      "slack": {
+        "app": null,
+        "webhook_url_sha256": null,
+        "event_ids_sha256": [],
+        "thread_ids_sha256": [],
+        "outbox": []
+      }
+    },
+    {
+      "scenario_id": "desktop_390px",
+      "status": "NOT_RUN",
+      "attempted": false,
+      "environment": "desktop_390px",
+      "not_run_reason": "Desktop narrow viewport is separate from physical mobile evidence",
+      "failure_attribution": [],
+      "checks": []
+    },
+    {
+      "scenario_id": "ios_physical",
+      "status": "NOT_RUN",
+      "attempted": false,
+      "environment": "ios_physical",
+      "not_run_reason": "REPLACE_WITH_MACHINE_READABLE_REASON",
+      "failure_attribution": [],
+      "checks": [],
+      "mobile": {
+        "device_class": "physical",
+        "platform": "ios",
+        "device_id_sha256": null,
+        "os_version": null,
+        "browser": null,
+        "browser_version": null,
+        "same_ticket_id": null
+      }
+    },
+    {
+      "scenario_id": "android_physical",
+      "status": "NOT_RUN",
+      "attempted": false,
+      "environment": "android_physical",
+      "not_run_reason": "REPLACE_WITH_MACHINE_READABLE_REASON",
+      "failure_attribution": [],
+      "checks": [],
+      "mobile": {
+        "device_class": "physical",
+        "platform": "android",
+        "device_id_sha256": null,
+        "os_version": null,
+        "browser": null,
+        "browser_version": null,
+        "same_ticket_id": null
+      }
+    }
+  ],
+  "tickets": {},
+  "cleanup": { "host_closed": true, "center_closed": true },
+  "evidence_policy": "Private raw evidence stays in the test-owned evidence directory with an explicit retention owner. Publish hashes and non-sensitive projections only."
+}

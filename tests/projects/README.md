@@ -36,7 +36,7 @@ cargo test -p loom-concierge --lib api::tests
 node tests/projects/git-probe.mjs
 ```
 
-The Node driver builds the current `loom` binary through the existing Rust server fixture. It prints `{overall:'NOT RUN', reason:'git binary unavailable'}` when Git is unavailable; that is not platform validation. The Rust Git fixture likewise skips only when `git --version` is unavailable.
+The Node driver builds the current `loom` binary through the existing Rust server fixture. It prints `{overall:'NOT RUN', reason:'git binary unavailable'}` when Git is unavailable; that is not platform validation. The Rust Git fixture likewise skips only when `git --version` is unavailable. The included `blocking_project_probe_does_not_block_health_or_bootstrap` regression holds a probe at a test-owned gate while actual health and bootstrap requests must complete: external Git inspection runs outside the global Store lock, and only immediate inventory-plus-audit write transaction follows. This checks lock locality, not a wall-clock timeout guarantee for arbitrary Git configurations.
 
 The implemented `canonical_remote` contract is deliberately conservative:
 

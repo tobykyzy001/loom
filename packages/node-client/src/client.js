@@ -15,9 +15,10 @@ function validAcknowledgement(response) {
 
 /** A queued acknowledgement is evidence of intent only, never permission or remote delivery. */
 export class LoomNodeClient {
-  constructor({ http, identity, state }) {
+  constructor({ http, identity, state, reportArtifactMetadata = false }) {
     if (!(http instanceof LoomHttpClient) || !identity || !state) throw new TypeError('http, identity and durable state are required')
     this.http = http; this.identity = identity; this.state = state
+    this.reportArtifactMetadata = reportArtifactMetadata === true
     this.acknowledgementInflight = new Map()
   }
   get nodeId() { return this.identity.nodeId }
@@ -47,21 +48,23 @@ export class LoomNodeClient {
     }
     return response.assignment
   }
-  async event({ ticketId, assignmentId, leaseEpoch, sessionRef, kind = 'progress', summary, signal }) {
+  async event({ ticketId, assignmentId, leaseEpoch, sessionRef, kind = 'progress', summary, usage, signal }) {
     const body = { ...envelope(this, id()), ...(ticketId ? { ticket_id: ticketId } : {}),
       ...(assignmentId ? { assignment_id: assignmentId } : {}), ...(leaseEpoch === undefined ? {} : { lease_epoch: leaseEpoch }),
-      ...(sessionRef ? { session_ref: sessionRef } : {}), kind, content: summary, activity: summary }
+      ...(sessionRef ? { session_ref: sessionRef } : {}), kind, content: summary, activity: summary,
+      ...(usage === undefined ? {} : { usage }) }
     return this.state.enqueue('event', body, { digest: this.logicalDigest(body) })
   }
-  async report({ ticketId, assignmentId, leaseEpoch, state: requestedState, summary, evidence = [], artifacts = [], artifactIds = [], effects = [], cancelAcknowledged = false, signal }) {
-    if (!['running', 'succeeded', 'failed', 'cancelled', 'unknown'].includes(requestedState)) throw new TypeError('Invalid report state')
-    const artifact_ids = artifactIds.concat(artifacts.map((artifact) => typeof artifact === 'string' ? artifact : artifact.artifact_id))
+  async report({ ticketId, assignmentId, leaseEpoch, state: requestedState, summary, evidence = [], artifacts = [], artifactIds = [], effects = [], cancelAcknowledged = false, usage, budgetReason, signal }) {
+    if (!['running', 'succeeded', 'failed', 'cancelled', 'unknown', 'budget_exceeded'].includes(requestedState)) throw new TypeError('Invalid report state')
+    const artifact_ids = [...new Set(artifactIds.concat(artifacts.map((artifact) => typeof artifact === 'string' ? artifact : artifact.artifact_id)))]
     if (!artifact_ids.every((artifact) => typeof artifact === 'string' && artifact.length > 0)) {
       throw new TypeError('Report artifact references must be explicit non-empty string IDs')
     }
     const body = { ...envelope(this, id()), ticket_id: ticketId, assignment_id: assignmentId, lease_epoch: leaseEpoch,
-      requested_state: requestedState, summary, evidence, artifacts, effects,
-      artifact_ids, cancel_acknowledged: requestedState === 'cancelled' || cancelAcknowledged === true }
+      requested_state: requestedState, summary, evidence, ...(this.reportArtifactMetadata ? { artifacts } : {}), effects,
+      artifact_ids, cancel_acknowledged: requestedState === 'cancelled' || cancelAcknowledged === true,
+      ...(usage === undefined ? {} : { usage }), ...(budgetReason === undefined ? {} : { budget_reason: budgetReason }) }
     if (leaseEpoch === undefined) delete body.lease_epoch
     const digest = this.logicalDigest(body)
     // The receipt identity of the same immutable report survives reopen and replay.

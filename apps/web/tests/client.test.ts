@@ -137,11 +137,65 @@ describe('LoomClient protocol and credential boundaries', () => {
     expect(fetch).toHaveBeenCalledOnce()
   })
 
-  it('does not attach an automatic timeout to remote POST effects when caller has not provided one', async () => {
-    const fetch = vi.fn().mockResolvedValue(json({ accepted: true }))
+  it('bounds stalled writes without mutating caller init or pretending that remote effects failed', async () => {
+    const fetch = vi.fn().mockImplementation(async (_url, init) => await new Promise((_resolve, reject) => {
+      init.signal?.addEventListener('abort', () => reject(new DOMException('Bounded fixture write timed out', 'TimeoutError')), { once: true })
+    }))
+    const headers = new Headers({ 'X-Fixture': 'unchanged' })
+    const init = Object.freeze({ method: 'POST' as const, headers, body: '{"frozen":true}' })
+    const failure = await catchApiError(new LoomClient({ token: () => 'synthetic', fetch, writeTimeoutMs: 5 })
+      .request('/nodes/node/revoke', init))
+    expect(failure).toMatchObject({ status: 0, code: 'write_timeout', path: '/nodes/node/revoke' })
+    expect(failure.message).toContain('服务端可能已处理')
+    expect(failure.message).toContain('刷新确认权威状态')
+    expect(init).toEqual({ method: 'POST', headers, body: '{"frozen":true}' })
+    expect(init).not.toHaveProperty('signal')
+    expect(fetch.mock.calls[0][1].signal).toBeInstanceOf(AbortSignal)
+    expect(fetch).toHaveBeenCalledOnce()
+  })
+
+  it('keeps the write deadline active through response-body reading and clears it on settlement', async () => {
+    vi.useFakeTimers()
+    try {
+      let timedOut = false
+      let settled = false
+      const response = json({ accepted: true })
+      response.json = async () => await new Promise((_resolve, reject) => {
+        fetch.mock.calls[0][1].signal.addEventListener('abort', () => {
+          timedOut = true
+          reject(new DOMException('Browser reports cancellation', 'AbortError'))
+        }, { once: true })
+      })
+      const fetch = vi.fn().mockResolvedValue(response)
+      const pending = new LoomClient({ token: () => 'synthetic', fetch, writeTimeoutMs: 5 }).post('/nodes/id/revoke', { installation_id: 'a' })
+      const observedCleanup = pending.finally(() => { settled = true }).catch(() => {})
+      await vi.advanceTimersByTimeAsync(5)
+      await expect(pending).rejects.toMatchObject({ status: 0, code: 'write_timeout' })
+      expect(timedOut).toBe(true)
+      await observedCleanup
+      expect(settled).toBe(true)
+      await vi.advanceTimersByTimeAsync(100)
+      expect(timedOut).toBe(true)
+    } finally { vi.useRealTimers() }
+  })
+
+  it('applies the default write timeout to POST/PUT/PATCH/DELETE while preserving caller abort semantics', async () => {
+    for (const method of ['put', 'patch', 'delete'] as const) {
+      const fetch = vi.fn().mockResolvedValue(json({ accepted: true }))
+      const client = new LoomClient({ fetch, token: () => 'synthetic' })
+      if (method === 'put') await client.put('/preferences', { expanded: true })
+      if (method === 'patch') await client.patch('/memories/id', { content: 'changed' })
+      if (method === 'delete') await client.delete('/memories/id')
+      expect(fetch.mock.calls[0][1].signal).toBeInstanceOf(AbortSignal)
+    }
+    const controller = new AbortController()
+    const fetch = vi.fn(async (_url: Parameters<typeof globalThis.fetch>[0], _init?: RequestInit) => {
+      expect(_init?.signal).toBe(controller.signal)
+      throw new DOMException('Caller controlled cancellation', 'AbortError')
+    })
     const client = new LoomClient({ fetch, token: () => 'synthetic' })
-    await client.post('/tickets', { objective: 'write test' })
-    expect(fetch.mock.calls[0][1].signal).toBeUndefined()
+    controller.abort(new DOMException('Caller controlled cancellation', 'AbortError'))
+    await expect(client.post('/tickets', {}, { signal: controller.signal })).rejects.toMatchObject({ name: 'AbortError' })
   })
 
   it('keeps a real accepted write receipt when credentials change, without inventing a rollback', async () => {

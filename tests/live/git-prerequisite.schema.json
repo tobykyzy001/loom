@@ -1,0 +1,85 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "loom.git-worktree-prerequisite.v1",
+  "title": "Offline ordinary public edit/write/bash evidence on real detached Git Worktrees",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema", "overall", "a5_status", "run_id", "mode", "started_at", "finished_at", "live_provider_calls", "provider_inference_started", "production_profile_used", "runtime", "preconditions", "scenarios"],
+  "properties": {
+    "schema": { "const": "loom.git-worktree-prerequisite.v1" },
+    "overall": { "enum": ["PASS", "FAIL"] },
+    "a5_status": { "const": "NOT_RUN" },
+    "run_id": { "type": "string", "minLength": 1 },
+    "mode": { "const": "offline_isolated_dsh" },
+    "started_at": { "type": "string", "format": "date-time" },
+    "finished_at": { "type": "string", "format": "date-time" },
+    "live_provider_calls": { "const": 0 },
+    "provider_inference_started": { "const": false },
+    "production_profile_used": { "const": false },
+    "runtime": { "type": ["object", "string"] },
+    "preconditions": {
+      "type": "object",
+      "required": ["status"],
+      "properties": {
+        "status": { "enum": ["PASS", "FAIL"] },
+        "detached_linked_worktree": { "const": true },
+        "grant_root_exact": { "const": true },
+        "baseline_head_sha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
+        "baseline_object_size": { "type": "integer", "minimum": 1, "maximum": 65536 },
+        "primary_checkout_rejected": { "const": true },
+        "arbitrary_shell_rejected": { "const": true },
+        "ambiguous_or_composed_test_command_rejected": { "const": true }
+      }
+    },
+    "scenarios": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["id", "status", "ticket_id", "assignment_id", "session_id", "ticket_status", "report_state", "effect_status", "cancel_acknowledged", "artifact_ids", "evidence", "driver_observed_test", "ordinary_tools"],
+        "properties": {
+          "id": { "enum": ["success", "failure", "write", "cancel", "unknown"] },
+          "status": { "const": "PASS" },
+          "ticket_id": { "type": "string" },
+          "assignment_id": { "type": "string" },
+          "session_id": { "type": "string", "format": "uuid" },
+          "ticket_status": { "enum": ["succeeded", "failed", "reconciling"] },
+          "report_state": { "enum": ["succeeded", "failed", "unknown"] },
+          "effect_status": { "const": "confirmed" },
+          "cancel_acknowledged": { "type": "boolean" },
+          "artifact_ids": { "type": "array", "prefixItems": [{ "type": "string", "format": "uuid" }, { "type": "string", "format": "uuid" }], "minItems": 2, "maxItems": 2 },
+          "evidence": { "type": "object" },
+          "driver_observed_test": { "enum": ["PASS", "NOT_RUN_FOR_CANCELLED_OR_UNKNOWN"] },
+          "ordinary_tools": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["name", "seq", "fields", "arguments_sha256"],
+              "properties": {
+                "name": { "enum": ["edit", "write", "bash"] },
+                "seq": { "type": "integer", "minimum": 1 },
+                "fields": { "type": "array", "items": { "type": "string" } },
+                "arguments_sha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" }
+              }
+            }
+          }
+        }
+      }
+    },
+    "evidence": { "type": "string", "minLength": 1 },
+    "error": { "type": "object" },
+    "diagnostics": { "type": "string", "maxLength": 4096 }
+  },
+  "allOf": [
+    {
+      "if": { "properties": { "overall": { "const": "PASS" } } },
+      "then": {
+        "required": ["evidence"],
+        "properties": {
+          "preconditions": { "properties": { "status": { "const": "PASS" } }, "required": ["detached_linked_worktree", "grant_root_exact", "baseline_head_sha256", "baseline_object_size", "primary_checkout_rejected", "arbitrary_shell_rejected", "ambiguous_or_composed_test_command_rejected"] },
+          "scenarios": { "minItems": 5, "maxItems": 5 }
+        }
+      }
+    }
+  ]
+}

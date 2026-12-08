@@ -39,12 +39,22 @@ test('descriptor reads a tiny explicit source, preserves its byte hash separatel
   assert.throws(() => validateAssignment(assignment(project), { ...grant, operations: ['write', 'invoke_text'] }, identity))
   assert.throws(() => validateAssignment(assignment(project, { kind: 'read_summary' }), { ...grant, operations: ['place_model'] }, identity))
 })
+test('descriptor preserves an explicit non-fixture provider and semantic revision', async () => {
+  const source = JSON.stringify({ schema: 'loom.model-descriptor.v1', provider: 'deepseek-official',
+    revision: '2026.12-stable', input_modalities: ['text'], local_only: true }) + '\n'
+  const proof = JSON.parse(modelDescriptorProof(Buffer.from(source)).toString())
+  assert.equal(proof.provider, 'deepseek-official')
+  assert.equal(proof.revision, '2026.12-stable')
+  assert.equal(proof.source_document, source)
+  assert.equal(proof.source_sha256, createHash('sha256').update(source).digest('hex'))
+})
+
 test('schema, permissions, local type, dimensions and paths cannot manufacture a model descriptor', async () => {
   const { project, executor, write } = await environment()
   const bad = [
     { ...JSON.parse(validSource), additional_metadata: 'disallowed' },
-    { ...JSON.parse(validSource), revision: 'v0' },
-    { ...JSON.parse(validSource), provider: 'remote-seller' },
+    { ...JSON.parse(validSource), revision: '../v0' },
+    { ...JSON.parse(validSource), provider: 'token-provider' },
     { ...JSON.parse(validSource), local_only: 'true' },
     { ...JSON.parse(validSource), local_only: false },
     { ...JSON.parse(validSource), input_modalities: ['text', 'image'] },

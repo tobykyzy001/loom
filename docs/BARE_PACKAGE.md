@@ -14,7 +14,7 @@ The runner builds `loom-node` from the checked-in Rust source and verifies the r
 
 ## Observed current-host evidence
 
-The coordinator independently ran the completed script with exit **0** and **14** labeled checks. An observed run wrote `./package/manifest.json` and a private smoke report under its owned directory `/var/folders/gp/y8z6514j1dq96j4q4tj6n_hc0000gn/T/loom-bare-package-sTpREX`.
+The coordinator independently ran the completed script with exit **0** and **14** labeled checks. The run reported 14 checks against a copy of the current candidate under test-owned temporary evidence; it did not install the candidate into a DSH Profile.
 
 - Package: `loom.bare-host-package.v1`, `loom-node 0.1.0`.
 - Observed current host/toolchain: **macOS arm64**, a `Mach-O 64-bit executable arm64`, Rust `1.99.0 (b940084d7 2026-09-28)`. The workspace MSRV has now been explicitly raised to **1.89** for the real `std::fs::File::try_lock` ownership guard in `LocalNodeRunner::open`; this toolchain requirement must not be described as an untested compatibility claim on older compilers or other OS hosts.

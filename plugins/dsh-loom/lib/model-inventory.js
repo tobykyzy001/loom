@@ -12,13 +12,13 @@ const freeze = (value) => {
 export async function inspectModelCatalog(ctx, config, now = () => new Date().toISOString()) {
   const route = selector(config)
   if (config?.model_text_tasks !== true) return observation(route, 'requested_disabled', now)
-  if (route.provider !== 'loom-stub' || route.model !== 'loom-stub-v1') return observation(route, 'unsupported_route', now)
+  if (!route.provider || !route.model) return observation(route, 'unsupported_route', now)
   try {
     const facts = await inspectTextRoute(ctx, route)
     if (facts.lookup_source !== LOOKUP_SOURCE || facts.source !== 'host_reported') return observation(route, 'lookup_failed', now)
     const modalities = facts.model.input_modalities
     if (modalities.length !== 1 || modalities[0] !== 'text') return observation(route, 'unsupported_modality', now)
-    if (facts.provider.id !== 'loom-stub' || facts.model.id !== 'loom-stub-v1') return observation(route, 'lookup_failed', now)
+    if (facts.provider.id !== route.provider || facts.model.id !== route.model || facts.model.provider !== route.provider) return observation(route, 'lookup_failed', now)
     const context_window = facts.model.context_window
     if (!Number.isSafeInteger(context_window) || context_window <= 0 || context_window > 1_048_576) {
       return observation(route, 'lookup_failed', now)
@@ -26,7 +26,7 @@ export async function inspectModelCatalog(ctx, config, now = () => new Date().to
     const observedAt = now()
     if (!validTimestamp(observedAt)) return observation(route, 'lookup_failed', now)
     return observation(route, 'prepared_call_ready', now, [{
-      provider: 'loom-stub', model: 'loom-stub-v1', source: 'host_reported', observed_at: observedAt,
+      provider: route.provider, model: route.model, source: 'host_reported', observed_at: observedAt,
       resource_state: 'adapter_observed', prepared_call_observed: true, generation_observed: false,
       input_modalities: ['text'], context_window,
     }])
@@ -62,8 +62,10 @@ function observation(route, state, now, models = []) {
   })
 }
 function selector(config) {
-  const provider = typeof config.provider === 'string' && ROUTE.test(config.provider) ? config.provider : undefined
-  const model = typeof config.model === 'string' && ROUTE.test(config.model) ? config.model : undefined
+  const sensitive = /token|secret|api_key|password|credential/
+  const selector = value => typeof value === 'string' && ROUTE.test(value) && !sensitive.test(value)
+  const provider = selector(config.provider) ? config.provider : undefined
+  const model = selector(config.model) ? config.model : undefined
   // Worker can be absent initially; merge never allows choosing a Worker via model metadata.
   return { provider, model, worker_id: config.actual_worker_id }
 }

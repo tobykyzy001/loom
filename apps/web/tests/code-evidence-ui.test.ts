@@ -117,16 +117,18 @@ describe('strict downloaded code evidence relation', () => {
     incomplete(nonStringState, f.verification, [f.diff])
   })
 
-  it('follows the selected reviewed DSH version through every evidence relation without accepting unknown hosts', () => {
+  it('follows the selected compatible DSH semantic version through every evidence relation', () => {
     const f = fixture(false)
     const upgrade = (value: unknown, host_api: string): unknown => {
       if (Array.isArray(value)) return value.map(item => upgrade(item, host_api))
       if (value && typeof value === 'object') return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, key === 'host_api' ? host_api : upgrade(item, host_api)]))
       return value
     }
-    const upgraded = upgrade(f, '0.2.2-rc.5') as ReturnType<typeof fixture>
-    expect(codeArtifactPresentation(upgraded.ticket, upgraded.verification, [upgraded.diff])).toMatchObject({ kind: 'verification', exitCode: 1, passed: false })
-    for (const version of ['0.2.2-rc.4', '0.2.3', 'https://private.invalid']) {
+    for (const version of ['0.2.2-rc.4', '0.2.2-rc.5', '0.2.3']) {
+      const upgraded = upgrade(f, version) as ReturnType<typeof fixture>
+      expect(codeArtifactPresentation(upgraded.ticket, upgraded.verification, [upgraded.diff])).toMatchObject({ kind: 'verification', exitCode: 1, passed: false })
+    }
+    for (const version of ['0.2.2-rc.2', '0.3.0-alpha.1', '0.3.0', '0.2.2+', '0.2.2+build+meta', 'https://private.invalid']) {
       const invalid = upgrade(f, version) as ReturnType<typeof fixture>
       incomplete(invalid.ticket, invalid.verification, [invalid.diff])
     }

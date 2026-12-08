@@ -34,8 +34,9 @@ const requests = []
 const waiters = new Set()
 const snapshots = []
 const sha256 = bytes => createHash('sha256').update(bytes).digest('hex')
-const bucketName = 'loom-shell-v2'
-const pendingName = `${bucketName}-pending`
+let bucketName = ''
+let pendingName = ''
+// Resolved from dist/sw.js immediately after the production build.
 // Candidate label is the only selector for the intentionally rejected public root write.
 const faultAdapter = `(() => {
  const originalPut = Cache.prototype.put
@@ -392,8 +393,12 @@ try {
   // read requirement, without changing its explicit install-failure cache deletion.
   const historical = archived.replaceAll("cache: 'no-store', ", '').replace('return { path, response }', 'await response.clone().arrayBuffer()\n    return { path, response }')
   assert.ok(historical.includes('await response.clone().arrayBuffer()'))
-  const current = await readFile(join(repository, 'apps/web/public/sw.js'), 'utf8')
-  assert.match(current, /const SHELL_CACHE_VERSION = 2\b/)
+  const current = await readFile(join(dist, 'sw.js'), 'utf8')
+  const version = current.match(/^const SHELL_CACHE_VERSION = '([a-f0-9]{24})'$/m)?.[1]
+  assert.ok(version, 'A production build must inject a source-derived shell version')
+  assert.match(current, /SHELL_RECEIPT_PATH = '\/.loom-shell-install-receipt'/)
+  bucketName = `loom-shell-v${version}`
+  pendingName = `${bucketName}-pending`
   report.sources = {
     legacy_revision: revision,
     production_current_revision: execFileSync('git', ['rev-parse', 'HEAD'], {cwd: repository, encoding: 'utf8'}).trim(),

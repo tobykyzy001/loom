@@ -1,20 +1,22 @@
+/* global process */
 import { resolve, isAbsolute } from 'node:path'
 import { mkdir } from 'node:fs/promises'
-import { randomUUID } from 'node:crypto'
 import z from '@deepseek-ai/schemastery'
-import { CoordinatorLoop, runLocalDshPlugin } from './lib/coordinator.js'
+import { isVolatile } from '@deepseek-ai/cosmokit'
+
+import { runLocalDshPlugin } from './lib/coordinator.js'
 import { LocalFileDispatcher } from './lib/file-dispatcher.js'
 import { DshAdapter } from './lib/dsh-adapter.js'
 import { DshDispatcher } from './lib/dsh-dispatcher.js'
 import { HostCredentialBroker, loadCredentialKey } from './lib/credential-broker.js'
 
 export const name = 'loom-local-node'
-export const inject = ['agents', 'sessionPersistence', 'tools', 'llm']
+export const inject = ['agents', 'sessionPersistence', 'tools', 'llm', 'typert']
 export const Config = z.object({
-  enabled: z.boolean().default(false).description('Start outbound HTTP registration only; does not enable task execution.'),
+  enabled: z.boolean().default(false).description('Enable this Loom plugin; registration and polling additionally require allow_workers and a supported executor.'),
   allow_workers: z.boolean().default(false).description('Explicit opt-in to perform any Loom-assigned work.'),
   executor: z.union(['unsupported', 'local', 'dsh']).default('unsupported').description('local=file-only/no models; dsh=public Agent APIs, not the local file worker.'),
-  base_url: z.string().default('http://127.0.0.1:8765').description('Explicit Loom coordinator URL, HTTP(S) only.'),
+  base_url: z.string().default('http://127.0.0.1:8787').description('Loom Concierge origin (HTTP(S), without /api/v1).'),
   state_dir: z.string().default('').description('Required absolute isolated state directory; never defaults to a DSH profile.'),
   artifact_dir: z.string().default('').description('Required explicitly isolated directory for generated artifacts.'),
   enrollment_code: z.string().description('One-use enrollment code, obtained by an administrator; leave empty for fixed-token testing only.'),
@@ -37,13 +39,58 @@ export const Config = z.object({
   heartbeat_ms: z.number().step(1).min(2000).max(60_000).default(15_000),
   poll_seconds: z.number().step(1).min(0).max(60).default(1),
   request_timeout_ms: z.number().step(1).min(100).max(65_000).default(15_000),
-})
+}).volatile()
 
-export async function apply(ctx, config) {
+
+export async function apply(ctx, values) {
+  const readConfig = () => isVolatile(values) ? values.get() : typeof values?.get === 'function' ? values.get() : values
+  const config = readConfig()
+  if (!config.enabled || !config.allow_workers || config.executor === 'unsupported') console.info('[loom-local-node] Worker disabled in configuration.')
+  const { LoomNodeConnection, configuredStatus } = await import('./lib/connection-controller.js')
+  const { LocalNodeRunner } = await import('./src/runner.js')
+  const controller = new LoomNodeConnection(ctx, values, undefined,
+    { heartbeat: () => controller.runtimeHeartbeat },
+    config => configuredStatus(config, controller.runtimeHeartbeat))
+  let disposeCurrent
+  const update = async () => {
+    if (disposeCurrent) await disposeCurrent()
+    controller.resetWorker()
+    const current = readConfig()
+    if (!current.enabled || !current.allow_workers || current.executor === 'unsupported') return
+    controller.workerStarting()
+    disposeCurrent = ctx.effect(async () => {
+      try {
+        return await workerEffect(ctx, current, controller)
+      } catch (error) {
+        if (!destroyed) controller.recordWorker(null, { state: 'failed', stage: 'worker', code: error?.code || 'worker_start_failed', message: error?.message || error })
+        console.error('[loom-local-node] Worker startup failed', error)
+      }
+    }, 'loom-current-worker')
+    await disposeCurrent
+  }
+  let queue = Promise.resolve()
+  let destroyed = false
+  const updateQueue = () => {
+    queue = queue.then(update).catch(error => {
+      controller.recordWorker(null, { state: 'failed', stage: 'worker', code: 'worker_start_failed', message: error?.message || error })
+      console.error('[loom-local-node] configuration update failed', error)
+    })
+    return queue
+  }
+  return ctx.effect(async () => {
+    ctx.on('loader/volatile-update', () => { void updateQueue() })
+    await updateQueue()
+    return async () => {
+      destroyed = true
+      await queue
+      if (disposeCurrent) await disposeCurrent()
+    }
+  })
+}
+export async function workerEffect(ctx, config, nodeConnection) {
   if (!config.enabled) return
   if (!config.allow_workers || config.executor === 'unsupported') {
-    // No scheduler, HTTP attempt, session creation, or registration on unsupported config.
-    console.info('[loom-local-node] Disabled for execution: configure enabled, allow_workers, isolated directories and a verified executor explicitly.')
+    console.info('[loom-local-node] Worker disabled in configuration.')
     return
   }
   if (typeof config.base_url !== 'string' || !/^https?:\/\//.test(config.base_url)) throw new Error('Loom base_url must be an explicit HTTP(S) endpoint')
@@ -57,13 +104,12 @@ export async function apply(ctx, config) {
     await mkdir(path, { recursive: true, mode: 0o700 })
   }
   let loop
-  await ctx.effect(async () => {
-    if (config.executor === 'local') {
-      loop = await runLocalDshPlugin(config, {
-        createClient: undefined,
-        localDispatcher: (conf, runner) => new LocalFileDispatcher(runner),
-      })
-    } else if (config.executor === 'dsh') {
+  if (config.executor === 'local') {
+    loop = await runLocalDshPlugin(config, {
+      createClient: undefined,
+      localDispatcher: (conf, runner) => new LocalFileDispatcher(runner),
+    }, { onHeartbeat: (nodeId) => nodeConnection?.recordWorker(nodeId) })
+  } else if (config.executor === 'dsh') {
       // Optional dynamic service detection keeps an absent Agent surface an error, never simulated execution.
       if (!ctx.agents || typeof ctx.agents.get !== 'function') throw new Error('Unsupported DSH executor: verified ctx.agents service is not mounted')
       let delegationAgentSetup
@@ -88,6 +134,7 @@ export async function apply(ctx, config) {
       const adapter = new DshAdapter(ctx, { allowCreation: config.allow_dsh_agent_creation,
         agentSessionId: config.agent_session_id, snapshotDir: config.artifact_dir,
         sessionMapPath: `${config.state_dir}/dsh-session-map.json`, hostVersion: hostInfo.default.version,
+        requirePublicCapabilities: true,
         allowBoundedFixtureEffects: config.bounded_fixture_effects,
         delegationAgentSetup, fixtureCodeTools })
       const startWorker = async (credentials) => {
@@ -101,15 +148,15 @@ export async function apply(ctx, config) {
         loop = await runLocalDshPlugin(config, {
           createClient: undefined,
           localDispatcher: (conf, runner) => new DshDispatcher(runner, adapter, conf, new LocalFileDispatcher(runner), { broker }),
-        })
+        }, { onHeartbeat: (nodeId) => nodeConnection?.recordWorker(nodeId) })
       }
       if (config.credential_broker_tasks === 'dsh_records') {
         // The optional injection is scoped to the broker. Other normal Local
         // Node modes never require, discover, or inspect the Host credential service.
         ctx.inject(['credentials'], (credentialContext) => credentialContext.effect(() => startWorker(credentialContext.credentials)))
       } else await startWorker()
-      return async () => { if (loop) await loop.dispose() }
-    } else throw new Error('executor must remain unsupported or select local/dsh explicitly')
-    return async () => { if (loop) await loop.dispose() }
-  })
+  } else {
+    throw new Error('executor must remain unsupported or select local/dsh explicitly')
+  }
+  return async () => { if (loop) await loop.dispose() }
 }

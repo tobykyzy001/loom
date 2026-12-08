@@ -6,6 +6,7 @@ import { SyntheticCoordinator } from '../../scripts/fixtures/coordinator.mjs'
 import { LocalNodeRunner as TypeScriptRunner } from '../../packages/node-client/src/runner.js'
 import { LocalNodeRunner as PluginRunner } from '../../plugins/dsh-loom/src/runner.js'
 import { sha256 } from '../../packages/node-client/src/util.js'
+import { rejectionInputDigest } from '../../packages/node-client/src/admission.js'
 import { LoomHttpClient } from '../../packages/node-client/src/http.js'
 
 const durable = value => JSON.parse(JSON.stringify(value))
@@ -77,8 +78,12 @@ async function prove(name, Runner) {
     assert.equal(executorCalls, 1, 'A replacement digest must not borrow the original permission after restart')
     assert.deepEqual(durable(reopened.state.data.assignments[firstAssignment.id]), originalAssignment, 'Rejected new data cannot replace the valid persisted admission')
     assert.deepEqual(durable(reopened.state.data.completions[firstAssignment.id]), originalCompletion)
-    assert.equal(reopened.state.outbox.length, 0, 'A local stale fence must not synthesize an ordinary failed Report')
+    assert.deepEqual(reopened.state.outbox.map(item => item.kind), ['ack'], 'Only the durable denied ACK remains, never a synthetic failed Report or Artifact')
+    assert.equal(reopened.state.outbox[0].body.accepted, false)
+    assert.equal(reopened.state.outbox[0].body.assignment_id, firstAssignment.id)
+    assert.equal(reopened.state.outbox[0].body.reason, 'stale_grant_digest')
     const fingerprint = fenced.rejection.fingerprint
+    assert.equal(fenced.rejection.input_digest, rejectionInputDigest(changed))
     assert.equal(fenced.rejection.local_status, 'fenced')
     assert.equal(fenced.rejection.reason, 'stale_grant_digest')
     assert.equal(fenced.rejection.acknowledgement.outcome, 'quarantined')
@@ -146,7 +151,11 @@ async function prove(name, Runner) {
     assert.match(legacy.rejection.reason, /input digest/)
     assert.equal(executorCalls, 1, 'A legacy completion lacking input identity must not provide a shortcut to another execution')
     assert.deepEqual(durable(legacyRunner.state.data.completions[firstAssignment.id]), legacyRecord)
-    assert.equal(legacyRunner.state.outbox.length, 0, 'Non-verifiable completion cannot manufacture a new failed report')
+    assert.equal(legacyRunner.state.outbox.length, 0, 'Earlier denied ACK was delivered; the non-verifiable completion manufactured no new Report or Artifact')
+    assert.equal(await readFile(join(root, 'coordinator', 'artifacts'))
+     .catch(() => null) === null || coordinator.artifacts.size === 1, true, 'No new execution artifact is admitted')
+    assert.equal(staleEpoch.rejection.acknowledgement.status, undefined, 'The previous accepted stale-epoch receipt does not pretend to be a quarantine')
+    assert.equal(coordinator.artifacts.size, 1)
     assert.equal(coordinator.artifacts.size, 1)
     return { scenario: name, status: 'PASS', executor_calls: executorCalls,
       legacy_completion_fenced_without_input_digest: true,

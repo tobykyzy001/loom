@@ -14,7 +14,7 @@ node tests/runner/registration-atomic.mjs
 
 另覆盖同public-key原token合法rotation：不等同普通重复注册，fresh code也不会被错误额外消费，但原token必须停止接受；bad identity、原始proof without credential、跨Node凭据以及被撤销Node各有真实拒绝。SQL integrity/hash chain/token身份在真实center stop→restart后继续有效，且整个注册测试保持`grants=0,tickets=0`，**不是Product Grant或任务实际执行**。
 
-[当前回归结果](/var/folders/gp/y8z6514j1dq96j4q4tj6n_hc0000gn/T/loom-registration-atomic-proof-N4xHhw/result.json)记录status、code/challenge usage、Node/audit counts、第二次恢复/rotation/revocation/restart事实与profile cleanup；不包含secret token、私钥、Authorization或原始challenge签名。限制仍是**单进程单写者 + Immediate transaction**，非lost-HTTP reliability、任意并发/全球exact-once、远程TLS、OS凭据库、真手机/多Host或延迟的1+3拓扑。`scripts/bare-integration.mjs`另保留正常signed registration→读写→取消→重开的正向链路。
+当前回归结果记录status、code/challenge usage、Node/audit counts、第二次恢复/rotation/revocation/restart事实与profile cleanup；不包含secret token、私钥、Authorization或原始challenge签名。限制仍是**单进程单写者 + Immediate transaction**，非lost-HTTP reliability、任意并发/全球exact-once、远程TLS、OS凭据库、真手机/多Host或延迟的1+3拓扑。`scripts/bare-integration.mjs`另保留正常signed registration→读写→取消→重开的正向链路。
 
 ## 确定性文件与状态场景
 
@@ -42,7 +42,7 @@ node tests/runner/node-installation-scope.mjs
 
 driver比较first写入前后的**完整SQL行结构**：first更新为busy及自有marker后，second整行不变；再second写入自己的profile/workers/inventory，first仍保留其marker与state，未串改。另一实例token实际得到401。随后在这个owned表里**手动将first row标记revoked（只是negative fixture，不是宣称有独立撤销API）**，它的身份和符合条件的查询都不能把状态恢复成online，另一仍合法的Installation照常更新。真实center stop/restart还证实SQLite integrity、该other instance的凭证与记录持续存在。
 
-这里只current self-reported观察数据，**不是两个物理Host、DSH profile实质认证、Grant/Assignment变更、全局 exactly-once或新的逐Installation撤销模型**。最终结果[scope proof](/var/folders/gp/y8z6514j1dq96j4q4tj6n_hc0000gn/T/loom-node-installation-scope-proof-fEdyqy/result.json)只包含counts/status/diff/bool，不含token/私钥/Authorization。Rust workspace **205 passed**及原生`node scripts/bare-integration.mjs`也保留正常注册、文件作用、取消与重开证据；没有改动Model Catalog或任务协议。
+这里只current self-reported观察数据，**不是两个物理Host、DSH profile实质认证、Grant/Assignment变更或全局 exactly-once**；精确Installation撤销已由正式控制面接口及独立浏览器场景验证。最终结果scope proof只包含counts/status/diff/bool，不含token/私钥/Authorization。Rust workspace **205 passed**及原生`node scripts/bare-integration.mjs`也保留正常注册、文件作用、取消与重开证据；没有改动Model Catalog或任务协议。
 
 ## Bare Rust：已完成工作的输入关联与重放保留
 
@@ -54,7 +54,7 @@ cargo test --locked -p loom-node --test completed_replay -- --test-threads=1
 
 第一次正常读取保留原Artifact及Report pending；随后原实现会仅凭同ID重发旧证据。当前同一文件含**11/11**（普通ACK response、交付身份/关联、独立作业与同Node state目录 owner校验及锁文件alias）后仍要求先重新验证binding、Grant/root、Lease及完整输入，并由`StateStore::start`比对原始logical digest（ID、lease ID/epoch、grant digest、kind、path与content）。变更kind/content并附cancel flag、epoch改变、撤销Grant、非法Lease和缺失digest的负例均拒绝，**原Assignment/completion/outbox/cursor与effect文件数保持，根本不发新的ack/report/artifact或取消报告**。普通resolve后的正确packet只重放原outbox，不额外执行；已经取消的工作不会因新变体或正常replay再次制造cancel ACK/report。
 
-证据从首次真实执行、负例保留，到到期重放时逐一行比对原body、artifact/effect/request IDs。上述两项完成回放已于前一增量单独通过；当文件包含后续owner和object checks为**11/11**，临时baseline均已移除；且已验证移除了自有临时baseline worktree/target；`1d834eb`的临时离 线worktree中同一测试[真实RED](/tmp/loom-native-replay-red.log)。当前[Rust workspace执行](/tmp/loom-native-replay-rust-regression.log)按target汇总为**186通过/0失败/1 opt-in硬件probe忽略**（不把Node/Vue等其它套件混入Rust数量）。另外实际`node scripts/bare-integration.mjs`仍完成真实Concierge签署注册、注册Binding/Grant、原子文件写入、取消及重开；这不是真实中心发出恶意poll、OS crash或任意unknown/running等其它回放的证明，也不推导全局精确一次。
+证据从首次真实执行、负例保留，到到期重放时逐一行比对原body、artifact/effect/request IDs。上述两项完成回放已于前一增量单独通过；当文件包含后续owner和object checks为**11/11**，临时baseline均已移除；且已验证移除了自有临时baseline worktree/target；`1d834eb`的临时离 线worktree中同一测试真实RED。当前Rust workspace执行按target汇总为**186通过/0失败/1 opt-in硬件probe忽略**（不把Node/Vue等其它套件混入Rust数量）。另外实际`node scripts/bare-integration.mjs`仍完成真实Concierge签署注册、注册Binding/Grant、原子文件写入、取消及重开；这不是真实中心发出恶意poll、OS crash或任意unknown/running等其它回放的证明，也不推导全局精确一次。
 
 **普通Native ACK response现在先核对准入语义，才能交付相应outbox。** `client.acknowledge_envelope` 只接受 `accepted:true` 且非空、≤80字节的RFC3339 `acknowledged_at`；server此次合法duplicate实际也会给原timestamp。缺timestamp、不可解析timestamp、accepted:false即使HTTP 200也返回deferred。针对每个异常响应，实际node生成一次本地bin/effect，但该新作业不会有的received artifact/report POST。恢复合法响应时，仍然在grant/binding/root/epoch和complete-logicaldigest复核后重发ordinary ACK，再原样交付原pending正文，避免需要再次执行本地文件。新的case明确表示**可控Axum loopback**模拟不良回执，并不称其同Concierge持久有效握手或真实TCP丢包。原生`node scripts/bare-integration.mjs`已再次证明正常real-center接收；direct cancellation_observed、未知outcome及已有invalid-packet全围栏仍是各自不同路径，没有因成功completion就重写授权。
 
@@ -115,31 +115,31 @@ poll总次数只记录实际轨迹（复跑观察到15与14），不把调度轮
 
 不是global exactly-once、`bind`和所有identity写入的控制器、不同dir之间的全局管理锁，亦非所有OS/文件系统都验过。workspace `rust-version`使用相应的**1.89**（API从1.89稳定），实际1.99 regression/clippy已完成；这是因真实API引入的工具链边界说明，非临时兼容名。
 
-第三方与共享TypeScript LocalNode的真实`node tests/runner/ack-replay.mjs`仍单独证明**在HTTP真实ACK已提交但响应随后丢失**的恢复：原acknowledgement timestamp、恰一条准入audit、一次文件效果与ACK→Artifact→Report因果顺序保持，跨Node、旧epoch与撤权不重放授权，direct stop也不从普通cache冒领取消完成。此driver现有schema检查已经对齐实测 `PRAGMA user_version=16`，不是说Model/node state另需v16迁移。
+第三方与共享TypeScript LocalNode的真实`node tests/runner/ack-replay.mjs`仍单独证明**在HTTP真实ACK已提交但响应随后丢失**的恢复：原acknowledgement timestamp、恰一条准入audit、一次文件效果与ACK→Artifact→Report因果顺序保持，跨Node、旧epoch与撤权不重放授权，direct stop也不从普通cache冒领取消完成。此driver现有schema检查已经对齐实测 `PRAGMA user_version=17`，不是说 Model/node state 另需 v17 迁移。
 
 入口文件为 [completed_replay.rs](../../crates/node/tests/completed_replay.rs)。所有生成的身份、目录及临时端口专属测试，没有使用现有DSH profile。
 
 
 
-`maintenance::retry` 不再让 pending/running/cancelled/succeeded/等待审批等状态借用原Grant新增Assignment或生成no-op成功校验日志；public retry仅接受已完成 `failed` 且没有停止意图的Ticket，沿原Grant/digest、Node/worker/binding生成独立下一Attempt（epoch递增，原历史不改）。已与reconciling、revoke Grant等拒绝场景逐状态比较原Assignment/Report/Artifact/Effect及审计不变。`retry_after_approval` 仅保留库内generic兼容及自身测试，不是HTTP绕开人工理由的授权旁路。真实 `/approval` 改走携带规范化 `reason≤1000 UTF-8字节` 的 `approve_ticket`，并验证同票Source/current Grant/root/worker。批准理由与实际Assignment/Lease/epoch、原Grant/digest与审批事件在同一个BEGIN IMMEDIATE内写入，拒绝仅记录理由而保持waiting/零工作。公共retry的assignment.retried与ticket.retried已经收进该相同事务，TTL里任一DML/audit失败都回滚ticket和lease。实际HTTP仍保持scope非法403和非pending409，SQL trigger拒绝后零变更，并有真实heartbeat恢复和artifact证据。具体见 [tests/sources/README.md](../sources/README.md) 的当前三源审批闭环，和刚重跑的[真实DSH重试证明](/tmp/loom-approval-dsh-final-wvhkGI/result.json)。Node自身的 `validateAssignment`/admission仍需逐项核对当前作用域，这不是让UI拥有更强的执行权。
+`maintenance::retry` 不再让 pending/running/cancelled/succeeded/等待审批等状态借用原Grant新增Assignment或生成no-op成功校验日志；public retry仅接受已完成 `failed` 且没有停止意图的Ticket，沿原Grant/digest、Node/worker/binding生成独立下一Attempt（epoch递增，原历史不改）。已与reconciling、revoke Grant等拒绝场景逐状态比较原Assignment/Report/Artifact/Effect及审计不变。`retry_after_approval` 仅保留库内generic兼容及自身测试，不是HTTP绕开人工理由的授权旁路。真实 `/approval` 改走携带规范化 `reason≤1000 UTF-8字节` 的 `approve_ticket`，并验证同票Source/current Grant/root/worker。批准理由与实际Assignment/Lease/epoch、原Grant/digest与审批事件在同一个BEGIN IMMEDIATE内写入，拒绝仅记录理由而保持waiting/零工作。公共retry的assignment.retried与ticket.retried已经收进该相同事务，TTL里任一DML/audit失败都回滚ticket和lease。实际HTTP仍保持scope非法403和非pending409，SQL trigger拒绝后零变更，并有真实heartbeat恢复和artifact证据。具体见 [tests/sources/README.md](../sources/README.md) 的当前三源审批闭环，和刚重跑的真实DSH重试证明。Node自身的 `validateAssignment`/admission仍需逐项核对当前作用域，这不是让UI拥有更强的执行权。
 
-正向源码编程样例进一步通过真实Vue点击failed retry后由真实DSH完成下一Attempt，旧失败的diff/test在前后下载保持bytes/hash不变；reconciling在普通Edge的按钮已不可提交，force-click零retry POST，直接后端仍拒绝。整体证据见[真实代码 worker](../../../tmp/loom-failed-retry-evidence-Z3FLpO/result.json)与[普通浏览器证明](/var/folders/gp/y8z6514j1dq96j4q4tj6n_hc0000gn/T/loom-browser-evidence-z9Mzwf/result.json)，而不是把mock状态/禁止按钮当作后端权限保证。
+正向源码编程样例进一步通过真实Vue点击failed retry后由真实DSH完成下一Attempt，旧失败的diff/test在前后下载保持bytes/hash不变；reconciling在普通Edge的按钮已不可提交，force-click零retry POST，直接后端仍拒绝。整体证据见[真实代码 worker](../harness/CODE_TASK.md)与普通浏览器证明，而不是把mock状态/禁止按钮当作后端权限保证。
 
 ## Bare Rust：损坏调度时间与hold不可再误报已交付
 
-仍用 `cargo test --locked -p loom-node --test completed_replay -- --test-threads=1`，同一文件全部case现**11/11**（包含普通ACK响应、delivery身份/关联、独立作业及同目录owner验证）；以下是继完成回放后新增的非法调度与hold控制。由真正本机读取实际生成Artifact/Report，在确认其持久pending后将两条`next_attempt_at`改成同一不可解析字符串。原代码只跳过无法parse的字符串，最终`TickStatus::Delivered`：见[pre-fix RED](/tmp/loom-invalid-schedule-red.log)。修复在**整个queue的任何投递尝试前**拒绝非哨兵的非法字符串，报告`invalid durable outbox schedule`；item/body/attempt/error及Assignment/completion/cursor均保持，没有新的Artifact/Report HTTP或file effect。坏项会让你明确核对并停止本次dispatch，而不是把它直接当作立即允许上传。
+仍用 `cargo test --locked -p loom-node --test completed_replay -- --test-threads=1`，同一文件全部case现**11/11**（包含普通ACK响应、delivery身份/关联、独立作业及同目录owner验证）；以下是继完成回放后新增的非法调度与hold控制。由真正本机读取实际生成Artifact/Report，在确认其持久pending后将两条`next_attempt_at`改成同一不可解析字符串。原代码只跳过无法parse的字符串，最终`TickStatus::Delivered`：见pre-fix RED。修复在**整个queue的任何投递尝试前**拒绝非哨兵的非法字符串，报告`invalid durable outbox schedule`；item/body/attempt/error及Assignment/completion/cursor均保持，没有新的Artifact/Report HTTP或file effect。坏项会让你明确核对并停止本次dispatch，而不是把它直接当作立即允许上传。
 
 StateStore两个既有写入路径统一使用同一个未变serialized permanent-hold哨兵；它并非新权限位。真实`mark_delivery_error(false)`形成的hold保留原正文、错误和cursor，不向上传端点再次发送。60秒合法future也为Deferred。原有优先级保留：可重试失败→Deferred；本轮真正的不可重试拒绝→Rejected；仅剩future/hold而非空的queue →Deferred，只有空队列才Delivered。一个非法调度字符串可能阻止该轮其余投递，不宣称后续无阻塞自动修复。
 
-下一段已继续明确处理缺失或非字符串字段的open-time拒绝；两类问题都不再隐式变为当前时间，但仍未宣称对任意其它损坏状态完成自动修复。真实loopback执行/存储不冒充中央签发，真实Rust bare集成另行保留。当前[Cargo记录](/tmp/loom-outbox-schedule-rust.log)逐target汇总为**187通过/0失败/1 opt-in probe忽略**；Node39/Vue155 + `vue-tsc`均通过。private Node root与listener均为fixture并回收，无production Dsh Profile改动。
+下一段已继续明确处理缺失或非字符串字段的open-time拒绝；两类问题都不再隐式变为当前时间，但仍未宣称对任意其它损坏状态完成自动修复。真实loopback执行/存储不冒充中央签发，真实Rust bare集成另行保留。当前Cargo记录逐target汇总为**187通过/0失败/1 opt-in probe忽略**；Node39/Vue155 + `vue-tsc`均通过。private Node root与listener均为fixture并回收，无production Dsh Profile改动。
 
 ## Bare Rust：缺失/非字符串调度字段不再自动补now
 
-同一命令 `cargo test --locked -p loom-node --test completed_replay -- --test-threads=1`，整体现为**11/11**。从一次真正本机读取的两笔持久pending出发，逐一破坏一笔副本的`next_attempt_at`类型：设`null`、设JSON整数或删除它。原实现会把这些情形全部映射成当前UTC时间，随后正常open的flush将其写回；此前[RED](/tmp/loom-deadline-type-red.log)实际观测到了被替换的新时间，而不只是推测该分支可能危险。
+同一命令 `cargo test --locked -p loom-node --test completed_replay -- --test-threads=1`，整体现为**11/11**。从一次真正本机读取的两笔持久pending出发，逐一破坏一笔副本的`next_attempt_at`类型：设`null`、设JSON整数或删除它。原实现会把这些情形全部映射成当前UTC时间，随后正常open的flush将其写回；此前RED实际观测到了被替换的新时间，而不只是推测该分支可能危险。
 
 现在decode 明确要求 `outbox.next_attempt_at must be a persistent timestamp string`，缺失/非字符串返回错误，在StateStore构造/flush前停止，所以raw-file bytes逐例保持，新Artifact/Report调用均是**零新增**。错误不是自动修复；恢复原始JSON后才能成功重开，测试逐例这样做并确认原有的两笔pending继续可作历史表示。普通有效时间、已有quarantine、两类完成/取消replay均没有回归。
 
-Bare v1从第一版的编码就带这个时间字段，没有检测到支持的缺失期限旧格式。故这次**不是改变schema或利用一个真实中心发布异常数据**，而是让未知的本机恢复结构显式需修正。原始字段损坏可能使Node无法启动直到operator修正，不能用这点推断完整文件校验、其它客户端的时间策略或跨机器幂等。没有全局DSH profile变更。[当前Rust结果](/tmp/loom-deadline-structure-rust.log)为**188 passed / 0 failed / 1 opt-in probe ignored**；[实际Native Bare集成](/tmp/loom-deadline-structure-bare.log)仍PASS。
+Bare v1从第一版的编码就带这个时间字段，没有检测到支持的缺失期限旧格式。故这次**不是改变schema或利用一个真实中心发布异常数据**，而是让未知的本机恢复结构显式需修正。原始字段损坏可能使Node无法启动直到operator修正，不能用这点推断完整文件校验、其它客户端的时间策略或跨机器幂等。没有全局DSH profile变更。当前Rust结果为**188 passed / 0 failed / 1 opt-in probe ignored**；实际Native Bare集成仍PASS。
 
 ## 多Installation绑定及审计原子性
 
@@ -151,9 +151,9 @@ node tests/runner/installation-binding.mjs
 
 `state.lock`下 用`BEGIN IMMEDIATE`写入Binding并追加`project.binding.approved`，使用同 一`store::audit_tx` hashchain证据；失败整体rollback。SQL持久trigger以真正 `NEW.action='project.binding.approved'` 拒绝该write，capture对应`HTTP400 invalid_request / owned binding audit failure`：必须有此精 确原因和零新增行，不能随机把400当作回滚成功。handler中 的Rust单安装/同事存连 regression也通过第一次残 留问题再到恢复两阶段，不把多instance第一行的偶然顺序当证据。
 
-最终[实际proof](/var/folders/gp/y8z6514j1dq96j4q4tj6n_hc0000gn/T/loom-installation-binding-proof-S21Vie/result.json)比较选中第二份的完整SQL binding字段、独立第 一/第二inventory、唯一匹配审计，以及对应 **read-only Grant** 的installation/worker/binding，未产Ticket/Assignment/Report/Artifact/Effect。错误root 403且不附加去新Binding；手动撤销fixture仅用于已 撤销身份 负例（不是新增独立逐安装撤销API），Grant counts保持。真正center restart再检验 SQLite、hash chain、原有 binding与Grant都保留。**不推导create_grant等其它事务或跨进程Exactly-once。**
+最终实际proof比较选中第二份的完整SQL binding字段、独立第 一/第二inventory、唯一匹配审计，以及对应 **read-only Grant** 的installation/worker/binding，未产Ticket/Assignment/Report/Artifact/Effect。错误root 403且不附加去新Binding；手动撤销fixture仅用于已 撤销身份 负例（不是新增独立逐安装撤销API），Grant counts保持。真正center restart再检验 SQLite、hash chain、原有 binding与Grant都保留。**不推导create_grant等其它事务或跨进程Exactly-once。**
 
-`DatabaseSync.get()`返回null-prototype 对象，driver按值比较所有SQL SELECT字 段（复制为普通对象）而不把对象原型不同当身份差异；`grant.operations`已是JSON数组，无需二次parse。不暴露私钥/token。Rust完整target实测 **189 passed/0 failed/1 opt-in probe忽略**，[记录](/tmp/loom-installation-binding-rust.log)，配合[Rust bare原生正常流程](/tmp/loom-installation-binding-bare.log)和Node39/Vue155 + `vue-tsc`。后续Vue精确选择已由`node tests/browser/installation-ui.mjs`真正验收：同一Node的两个Installation不再只会一次Node ID绑定，B的root/worker/payload经真实Edge确认保存，单active请求仍保持原四键。[后续Edge proof](/var/folders/gp/y8z6514j1dq96j4q4tj6n_hc0000gn/T/loom-installation-ui-proof-kJL3dd/result.json)和旧层叠复现见[tests/browser/README.md](../browser/README.md)；不把此UI后续混入此前的后端审计原子性result，也不由当前helper直接执行Agent任务。
+`DatabaseSync.get()`返回null-prototype 对象，driver按值比较所有SQL SELECT字 段（复制为普通对象）而不把对象原型不同当身份差异；`grant.operations`已是JSON数组，无需二次parse。不暴露私钥/token。Rust完整target实测 **189 passed/0 failed/1 opt-in probe忽略**，记录，配合Rust bare原生正常流程和Node39/Vue155 + `vue-tsc`。后续Vue精确选择已由`node tests/browser/installation-ui.mjs`真正验收：同一Node的两个Installation不再只会一次Node ID绑定，B的root/worker/payload经真实Edge确认保存，单active请求仍保持原四键。后续Edge proof和旧层叠复现见[tests/browser/README.md](../browser/README.md)；不把此UI后续混入此前的后端审计原子性result，也不由当前helper直接执行Agent任务。
 
 ## 用户 UI 撤权 + 两次未领取空poll的补充证据
 
@@ -167,7 +167,7 @@ node tests/runner/installation-binding.mjs
 
 Node的`status`与timestamp不一致或timestamp非法形式则是 `409 revocation_state_inconsistent`，不会在本该不做或不能完成首次状态变更时，仅更新lease、增加虚假审计再假称第一次revoke。缺少timestamp与已有timestamp但status不匹配/非string分别覆盖。原子operator与unknown effect边界以当前完整HTTP/SQLite及真正的注册Node worker contract validates，不冒充DSH、第二物Host或所有副作用的global exactly-once。
 
-[当前十阶段完整真实Edge数据](/var/folders/gp/y8z6514j1dq96j4q4tj6n_hc0000gn/T/loom-browser-evidence-Q86Qf1/result.json)。
+当前十阶段完整真实Edge数据。
 
 ## 原子Acknowledgement及受理来源审计
 
@@ -193,17 +193,17 @@ LocalNode客户端把ACK先写入既有NodeState v1 outbox，再进行真实`nod
 
 **停止传输与普通回执缓存的分流也在本题开展实际对照。** 在调用本段函数前，已经在真实Rust/已注册Node上观测到：两个同参数、带stop flags的ACK，`delivered_is_not_read`的原Admission已落定，但第二次HTTP被普通缓存替代并返回本地`duplicate:true`，实际ACK数为1。这不是取消完成或root撤销停止帧的幂等承诺。共享client现于 `cancelRequested || cancellation` 下直接走原HTTP，不进入ordinary logical-digest/回放cache/in-flight去重。`cancellation`仅是既存客户端路由别名，服务器还是要按当前`cancel_requested`和现有Fence作判断；flags自身不构造中心取消意图，stop receipt亦不是SDK cancelled Report。两次相同direct stop实际分别得到服务端response，不再由此伪造普通replay的duplicate视图，且不新增ordinary outbox/delivery增长。原先legacy raw ACK pending仍走普通至少一次dispatch与错误持久化，不作同样的新shortcut，避免抹掉真实待发历史。abort不开始fetch，denied也不制造普通`acknowledgement_pending`。
 
-`ack-replay.mjs` 保留主理那一笔恢复的原始timestamp 与一条准入审计，再用同一个注册Node/Binding上的新建合法Grant与真实controller cancel intent启动一轮停止ACK：它实际**两次HTTP并使用不同nonce**，SQLite相应产生**停止路径的两笔legacy ACK audit**，没有普通缓存替代第二次server evaluation；同时主工作仍只执行一次，停止任务无Report、Artifact或Effect。已有普通delivery以及先验撤权留下的两个quarantined deferred意图保持不变。这里刻意 不把“两个停止audit”称为比“一个 replay audit”更好的实现，也不推导它们已经终止了Agent；它们仅证明direct传输在此期间按legacy server路径被真正访问，而不是ordinary replay管辖。新的[whole-case结果](/tmp/loom-stop-ack-boundary-final-SgQ0Yq/result.json)和[源码绑定manifest](/tmp/loom-stop-ack-boundary-final-SgQ0Yq/manifest.json)同时记录之前实际一次HTTP被吞与本次两次server回执的边界，driver SHA `f5d46286cdfa985a411ab56c5a9fb7590cca88cab8abb12ea1ddcd7e507d41bc`，结果 SHA `329faa264b36f0b83a50dae0a8d9037c6893178007755e06ec784d540b94e3ed`。
+`ack-replay.mjs` 保留主理那一笔恢复的原始timestamp 与一条准入审计，再用同一个注册Node/Binding上的新建合法Grant与真实controller cancel intent启动一轮停止ACK：它实际**两次HTTP并使用不同nonce**，SQLite相应产生**停止路径的两笔legacy ACK audit**，没有普通缓存替代第二次server evaluation；同时主工作仍只执行一次，停止任务无Report、Artifact或Effect。已有普通delivery以及先验撤权留下的两个quarantined deferred意图保持不变。这里刻意 不把“两个停止audit”称为比“一个 replay audit”更好的实现，也不推导它们已经终止了Agent；它们仅证明direct传输在此期间按legacy server路径被真正访问，而不是ordinary replay管辖。新的whole-case结果和源码绑定manifest同时记录之前实际一次HTTP被吞与本次两次server回执的边界，driver SHA `f5d46286cdfa985a411ab56c5a9fb7590cca88cab8abb12ea1ddcd7e507d41bc`，结果 SHA `329faa264b36f0b83a50dae0a8d9037c6893178007755e06ec784d540b94e3ed`。
 
 另在 `node --test packages/node-client/test/*.test.js` 中，**37**个客户端用例覆盖两个alias各自的重复stop与Node token/flags、abort零HTTP、真实HTTP 403拒绝不生产普通pending、以及legacy raw pending的先交付再比较保持原历史。无接入生产主机或live provider，not broad stop idempotence。
 
 真实driver：使用当前Rust Concierge、真实注册Node、项目/Binding/Grant和实际`ControlledFileExecutor`输入文件。第一次实际ACK HTTP 200被读取以后，adapter有意抛出“响应丢失”，但本地executor仍只运行一次。此时中心有第一笔ACK，没有Report/Artifact/Effect；本地ACK/Artifact/Report仍持久待发。driver重开同Node身份与状态，尊重原有backoff（不是把时间戳强置为过去），再取回**第一次timestamp**，记录实际HTTP顺序 **`ACK → ACK → artifact → report`**，最后得到一份 succeeded Report、一份Artifact和一份Effect。回头poll不再执行。真实下载通过原始Ticket Detail的`artifact.id`取回，并重新校验`downloaded.artifact.sha256`与`downloaded.size_bytes`，不是预先假定`metadata.*`包装或`artifact_id`列名。原输入bytes在前后完全一致，生成Artifact的341 bytes独立SHA校验后为`94811ec47d3a7326cc3f693387a93d60379f1198322c364ebc6aa56a02c7492e`。
 
-另一个在本机真实注册的逻辑Node对该Assignment仍403，错误`lease_epoch +1`也拒绝。随后真正撤销授权，再按旧ACK body/digest重新入队，它保持deferred而非accepted，原timestamp和单审计不变，撤权后的`audit/verify`仍有效。这个第二Node只用于owner负例，不意味着物理第二台机器。central SQLite仍为schema15，整轮为deterministic LocalNode loopback，**不是**无条件的取消幂等、全局exactly-once或真实provider服务。**这是共享`packages/node-client`的证明，不能代替实际DSH bundle的独立副本/执行顺序**：`plugins/dsh-loom`在first SDK effect之前ACK，其真实Profile与tool/Host重开恢复由 [tests/harness/ack-replay.mjs](../harness/ack-replay.mjs) 单独验证，详见[真实DSH ACK回放](../harness/ACK_REPLAY.md)，都不是任意工具中途崩溃的全局幂等。
+另一个在本机真实注册的逻辑Node对该Assignment仍403，错误`lease_epoch +1`也拒绝。随后真正撤销授权，再按旧ACK body/digest重新入队，它保持deferred而非accepted，原timestamp和单审计不变，撤权后的`audit/verify`仍有效。这个第二Node只用于owner负例，不意味着物理第二台机器。central SQLite当前为schema17，整轮为deterministic LocalNode loopback，**不是**无条件的取消幂等、全局exactly-once或真实provider服务。**这是共享`packages/node-client`的证明，不能代替实际DSH bundle的独立副本/执行顺序**：`plugins/dsh-loom`在first SDK effect之前ACK，其真实Profile与tool/Host重开恢复由 [tests/harness/ack-replay.mjs](../harness/ack-replay.mjs) 单独验证，详见[真实DSH ACK回放](../harness/ACK_REPLAY.md)，都不是任意工具中途崩溃的全局幂等。
 
-本段落上文的[实际最终结果](/tmp/loom-ack-replay-final-Yc6Qcx/result.json)和[manifest](/tmp/loom-ack-replay-final-Yc6Qcx/manifest.json)属于该generic LocalNode验证；不要拿它取代真实bundle复制安装后的[真实bundle复制安装后的Host ACK replay结果](/tmp/loom-dsh-ack-recovery-final-XEfDLI/result.json)。
+本段落上文的实际最终结果和manifest属于该generic LocalNode验证；不要拿它取代真实bundle复制安装后的真实bundle复制安装后的Host ACK replay结果。
 
-[实际最终结果](/tmp/loom-ack-replay-final-Yc6Qcx/result.json)和[manifest](/tmp/loom-ack-replay-final-Yc6Qcx/manifest.json)保存了原始timestamp、owned fixture root、复现源码的hash、实际341-byte Artifact、单执行/单审计，以及真实Report、Artifact与Effect彼此分离的事实。manifest的result SHA为`1baeee9f066125d52412aa9d11dbbe595933abbfa39d06d1b38c2d8963e6b0f0`。仍以LocalNode ACK回执、实际report与外部effect的分离为限。
+实际最终结果和manifest保存了原始timestamp、owned fixture root、复现源码的hash、实际341-byte Artifact、单执行/单审计，以及真实Report、Artifact与Effect彼此分离的事实。manifest的result SHA为`1baeee9f066125d52412aa9d11dbbe595933abbfa39d06d1b38c2d8963e6b0f0`。仍以LocalNode ACK回执、实际report与外部effect的分离为限。
 
 此前的`node tests/runner/ack-audit-atomic.mjs`仍是独立首笔事务回归：持久audit fault发生时，当下Node返回`acknowledgement_pending:true`和`response:null`且ACK真实留存，但SQL直接确认timestamp为NULL、匹配audit为0，且不会生成Report/Artifact/Effect；解除自有trigger后真正成功应答才清pending并留下恰一份audit。**不是把不明5xx臆断为已提交才通过，也不要求按旧接口必然抛出异常。** 内里如此处ACK均没有创造终止或effect proof；完整原策略、priority、首达预取消、direct revocation fence和generic event replay也分别重跑通过。
 
@@ -213,7 +213,7 @@ LocalNode客户端把ACK先写入既有NodeState v1 outbox，再进行真实`nod
 
 新实现于同一Node State实例同步记录in-flight `{digest,promise}`，第二调用等原操作完成并以duplicate取得真实结果，且不能再次创建callback。两个case各自验证同逻辑工作的一个具体文件、Unknown不升格、一个失败效果不因缓存回收再执行；同key的改input digest拒绝、operation不运行，另外一个独立Assignment在holder未放gate时也能真正写另一个文件并结束。身份匹配的finally清理已被实际验证，完成或失败后缓存仍有同Digest完成记录。
 
-该保证不扩展到跨进程、同类不同Host、报告/ACK/取消或所有SDK的恰好一次。只是同实例的`once(key,digest)`开始题及其本地完成投影。外部fileDispatcher仍可在原操作之后按真实竞态置unknown。恢复亦为unknown,不从中再次执行。真正同一工作 callbacks不应自我await同一 once作为执行路径。真实Lifecycle `node tests/harness/real-lifecycle.mjs`的原始结果见 [/tmp/loom-once-sdk-L5P1nB/result.json](/tmp/loom-once-sdk-L5P1nB/result.json)，其install/register/task/programming_write/traversal/cancel/session resume全部PASS，外部模型标注NOT RUN。
+该保证不扩展到跨进程、同类不同Host、报告/ACK/取消或所有SDK的恰好一次。只是同实例的`once(key,digest)`开始题及其本地完成投影。外部fileDispatcher仍可在原操作之后按真实竞态置unknown。恢复亦为unknown,不从中再次执行。真正同一工作 callbacks不应自我await同一 once作为执行路径。真实Lifecycle `node tests/harness/real-lifecycle.mjs`的原始结果见 /tmp/loom-once-sdk-L5P1nB/result.json，其install/register/task/programming_write/traversal/cancel/session resume全部PASS，外部模型标注NOT RUN。
 
 `node tests/runner/coordinator-admission.mjs` 还有相邻Synthetic回归的具体fixture修正。原始未修改HEAD的存档同样已发生旧断言失败，相关一个delivery其实正是合法`kind:ack`（accepted真实回执及 timestamp），并非提前Artifact/Report；这不能怪罪上方map修复。现行断言要求那一个pre-effect正常ACK与ticket、epoch、cancel标记、时间戳相符，同时仍要求任何0份Artifact/Report delivery，直到完整unknown/normalize durable完成。这是更严格地分开准入与结果证据，而不是通过删除约束或冒用真实SDK通过。执行报告仍以`synthetic_control_plane_only`为界。
 
@@ -229,7 +229,7 @@ node tests/runner/node-event-receipt.mjs
 
 这是一个与Report/Artifact有不同namespace的event回执：**`SHA256(canonical({logical_fields:body去掉顶层request_id}))`**；对象键递归sort而array顺序保留，**这一层logical_fields不能省**。事件request_id是opaque UUID，不要求等于该digest、也不是权限凭证。另一Node合法地具有独立opaque ID namespace，不能因原表`(ticket_id,request_id)`与全表查找同名ID而把两个原消息误当作同一份缺失的receipt。
 
-实际开发中，Native driver发现内层单测只能通过**稳定hash**却漏了一层wrapper：Rust与真正Node outbox/logical digest并不一致。现在Rust按 [client.js 的实际逻辑](packages/node-client/src/client.js)计算，且固定Client.js生成的golden进restart测试。真实driver的[结果](/tmp/loom-node-event-receipt-final-Mqsph1/result.json)和[manifest](/tmp/loom-node-event-receipt-final-Mqsph1/manifest.json)保留两者的相等SHA、不相等的opaque ID及第一条immutable message；不调用DSH资料或修改用户profile，也没有让管理client token回退成Node身份。
+实际开发中，Native driver发现内层单测只能通过**稳定hash**却漏了一层wrapper：Rust与真正Node outbox/logical digest并不一致。现在Rust按 [client.js 的实际逻辑](../../packages/node-client/src/client.js)计算，且固定Client.js生成的golden进restart测试。真实driver的结果和manifest保留两者的相等SHA、不相等的opaque ID及第一条immutable message；不调用DSH资料或修改用户profile，也没有让管理client token回退成Node身份。
 
 附加的Rust `api::tests::event`共有**六个**focused cases，覆盖实际认证Router/HTTP+SQLite的两份数据原子写入、restart回放、array/key排序差异、冲突保持不变、独立Node命名空间、跨另一合法Task/Assignment以及legacy兼容。最窄的一组旧行只是在**同ticket/request_id**的content/sender/kind和原始session均严格匹配时才允许duplicate，不回填对整条所谓旧body的新认证。`source_event_id`关联消息不被纳入这一普通Node事件receipt判定。
 
@@ -255,7 +255,7 @@ node tests/runner/task-priority.mjs
 
 另有priority40的真实missing-file **failed** 后，用户显式retry且在同一owned project创建retry.txt，新Assignment读取真实bytes成功，保留原失败report、原权限、原priority，还带实际Artifact/Effect及其SHA。最终计数是节点1、Project/Binding各1、Grant 2（一份独立撤权）、Ticket 9、Assignment 10、Report 3（cancelled/failed/succeeded各一）、Artifact与Effect各1。撤销另一个priority100 Grant后，current Node poll不再给出该Assignment，未知Node仍是403，不被高值绕过。
 
-当前Storage为**schema15**，仅添加 `tickets.priority INTEGER DEFAULT 0 CHECK(-100..100)`，旧行默认0，Grant、TaskDigest、scope及所有Source迁移不重置。原Node event/acknowledge/revoke、memory/schema14code-evidence、Source/安装计划/Skill和documentflow保持原scope；本轮仅把**当前版本断言**更新到15，另在真实运行中抓获两处document/install断言和多处evidence标签遗留旧号均修正。后续未知>15仍拒绝。此proof是**候选领取偏向**，不承诺排队公平性、避免饿死、跨Node全局排序、真实SDK中止、general DAG/Graph、live provider或用户暂缓的1+3 Compose。最新主控实际证据：[report](/tmp/loom-task-priority-final-vCwQDQ/result.json)，[manifest](/tmp/loom-task-priority-final-vCwQDQ/manifest.json)。形式化执行止于owned proof，不能把潜在未知效果重新说成成功完成。
+当前Storage为**schema15**，仅添加 `tickets.priority INTEGER DEFAULT 0 CHECK(-100..100)`，旧行默认0，Grant、TaskDigest、scope及所有Source迁移不重置。原Node event/acknowledge/revoke、memory/schema14code-evidence、Source/安装计划/Skill和documentflow保持原scope；本轮仅把**当前版本断言**更新到15，另在真实运行中抓获两处document/install断言和多处evidence标签遗留旧号均修正。后续未知>15仍拒绝。此proof是**候选领取偏向**，不承诺排队公平性、避免饿死、跨Node全局排序、真实SDK中止、general DAG/Graph、live provider或用户暂缓的1+3 Compose。最新主控实际证据：report，manifest。形式化执行止于owned proof，不能把潜在未知效果重新说成成功完成。
 
 ## 实际中心的撤权停止帧、旧证据围栏与审计
 
@@ -297,6 +297,12 @@ node tests/runner/http-socket-stream.mjs
 - **实例范围的 socket 证明**：`http-socket-stream` 在 owned 的 `127.0.0.1` 随机端口上，实际接收 Node fetch 的 HTTP response。起点缺失的 JSON 与多次分叉的partial payload不会被接收；正常 JSON、cap 拒绝、caller cancel 和超时均分别等待真正 server close，而不仅观察一个返回 error。该 fixture 独占各自 server 并在换用下一个 probe 前清理旧 listener；`server.listening` 必须为 false，自有 sockets 必须清空，CLI 应自然退出。
 
 这些测试不证明远端有序取消得到保证，也不证明对所有上游都有绝对最大分配或停机保证、物理远程、TLS、多 Host 或 Live LLM。真实 Agent 调用、取消和恢复、receipt replay 与固定 SDK 模型测试仍分别实测，不由本地 synthetic socket 证明替代。
+
+## Control-plane identity, transaction and service regressions
+
+`cargo test -p loom-concierge --lib api::tests --locked -- --test-threads=1` uses real Axum routes and owned SQLite fixtures. Exact Installation revocation covers both active installations, A-revoked/B-active and duplicate replay without changing B's Lease or adding audits; Grant/Ticket creation cannot substitute another installation. Persistent SQL triggers reject `project.probed`, `grant.created`, `enrollment.created` and `cancel.requested`, requiring business data and audit to roll back together, then recover via authenticated routes. Repeated cancel and a succeeded Ticket keep the complete row/history without fake cancellation audits.
+
+The same directed suite covers anonymous, repeated, non-destructive `enrollment-check` and expired/invalid material; challenge limits/cleanup; anonymous reconcile 401 versus authenticated 501; legacy no-query list limits and bounded cursor exhaustion plus invalid parameters. A test-owned gate holds project probing while health/bootstrap must still complete. Static tests check runtime-only `web_dir`, no stored-directory revival, path restrictions and `nosniff`/`DENY`. Long-poll Ticket creation must return an actual Assignment after Notify, and artifact integrity/UTF-8 plus audit streaming remain guarded. This is one-process Rust/Router evidence, not multiple-Host validation or a SIGTERM process integration test.
 
 ## 节点启动中止与凭据恢复
 

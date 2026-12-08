@@ -16,6 +16,7 @@ impl M0StateMachine {
             ReportStatus::Succeeded => TicketStatus::Succeeded,
             ReportStatus::Failed => TicketStatus::Failed,
             ReportStatus::Cancelled => TicketStatus::Cancelled,
+            ReportStatus::BudgetExceeded => TicketStatus::BudgetExceeded,
             ReportStatus::Unknown => TicketStatus::Reconciling,
         }
     }

@@ -266,6 +266,7 @@ impl DomainState {
         let disposition = match next_status {
             TicketStatus::Reconciling => ReportDisposition::Reconciling,
             TicketStatus::Cancelled => ReportDisposition::Cancelled,
+            TicketStatus::BudgetExceeded => ReportDisposition::BudgetExceeded,
             _ => ReportDisposition::Accepted,
         };
         let outcome = ReportOutcome {

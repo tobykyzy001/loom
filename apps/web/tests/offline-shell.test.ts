@@ -30,7 +30,7 @@ describe('prepareOfflineShell', () => {
   it('registers the root worker and waits for the browser ready promise', async () => {
     const { container, calls, readyReads } = fakeContainer()
     expect(await prepareOfflineShell(container)).toBe('ready')
-    expect(calls).toEqual([{ url: '/sw.js', options: { scope: '/' } }])
+    expect(calls).toEqual([{ url: '/sw.js', options: { scope: '/', updateViaCache: 'none' } }])
     expect(readyReads()).toBe(1)
   })
 
@@ -54,7 +54,7 @@ describe('prepareOfflineShell', () => {
     const { container, calls } = fakeContainer()
     vi.stubGlobal('navigator', { serviceWorker: container })
     expect(await prepareOfflineShell()).toBe('ready')
-    expect(calls[0]).toEqual({ url: '/sw.js', options: { scope: '/' } })
+    expect(calls[0]).toEqual({ url: '/sw.js', options: { scope: '/', updateViaCache: 'none' } })
   })
 })
 

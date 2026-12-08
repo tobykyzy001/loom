@@ -1,4 +1,5 @@
-import type { ApiErrorBody, ArtifactContent, ArtifactRef, AuditEntry, Bootstrap, Effect, Grant, LoomNode, Memory, Message, Preferences, Project, ProjectInventory, Report, SourceEvent, SourceRegistration, SourceThread, SourceTicketReceipt, SourceWorkDraft, SourceWorkSpec, Ticket } from './types'
+import type { ApiErrorBody, ArtifactContent, ArtifactRef, AuditEntry, Bootstrap, BudgetExceededReason, BudgetPolicy, Effect, Grant, LoomNode, Memory, Message, Preferences, Project, ProjectInventory, Report, SourceEvent, SourceRegistration, SourceThread, SourceTicketReceipt, SourceWorkDraft, SourceWorkSpec, Ticket, TicketUsage } from './types'
+import { budgetPolicyDraftFrom, budgetPolicyError, defaultBudgetPolicyDraft } from '../lib/budgetPolicy'
 
 export function listOf<T>(value: unknown, keys: string[]): T[] {
   if (Array.isArray(value)) return value as T[]
@@ -69,6 +70,74 @@ export const auditFrom = (value: unknown) => listOf<AuditEntry>(value, ['audit',
 export const nodesFrom = (value: unknown) => listOf<LoomNode>(value, ['nodes']).map(nodeFrom)
 export const ticketsFrom = (value: unknown) => listOf<Ticket>(value, ['tickets']).map(ticketFrom)
 
+function invalidTicketProjection(field: string): never {
+  throw new TypeError(`Ticket response has an invalid ${field} projection.`)
+}
+function nonNegativeSafeInteger(value: unknown, field: string): number {
+  if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 0) invalidTicketProjection(field)
+  return value
+}
+function boundedBudgetInteger(value: unknown, field: string, min: number, max: number): number {
+  const parsed = nonNegativeSafeInteger(value,field)
+  if (parsed < min || parsed > max) invalidTicketProjection(field)
+  return parsed
+}
+function exactUsageUsd(value: unknown, field: string): string {
+  if (typeof value !== 'string' || value.length > 64 || !/^(?:0|[1-9]\d*)(?:\.\d{1,6})?$/.test(value)) invalidTicketProjection(field)
+  return value
+}
+function budgetProjection(value: unknown): BudgetPolicy {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) invalidTicketProjection('budget')
+  const source = value as Record<string, unknown>
+  const draft = defaultBudgetPolicyDraft()
+  const integerFields = [
+    ['max_tokens_per_ticket',1,1_000_000], ['max_daily_tokens',1,10_000_000], ['max_tool_turns',1,100], ['max_retries',0,20],
+  ] as const
+  for (const [key,min,max] of integerFields) {
+    if (source[key] === undefined) continue
+    draft[key] = String(boundedBudgetInteger(source[key],`budget.${key}`,min,max))
+  }
+  for (const key of ['max_cost_per_ticket','max_daily_cost'] as const) {
+    const raw = source[key]
+    if (raw === undefined) continue
+    if (typeof raw !== 'string' || raw !== raw.trim()) invalidTicketProjection(`budget.${key}`)
+    draft[key] = raw
+  }
+  if (budgetPolicyError(draft)) invalidTicketProjection('budget')
+  // Missing optional fields remain missing; defaults above are validation context only.
+  return {
+    ...(source.max_tokens_per_ticket !== undefined && { max_tokens_per_ticket: Number(draft.max_tokens_per_ticket) }),
+    ...(source.max_daily_tokens !== undefined && { max_daily_tokens: Number(draft.max_daily_tokens) }),
+    ...(source.max_cost_per_ticket !== undefined && { max_cost_per_ticket: draft.max_cost_per_ticket }),
+    ...(source.max_daily_cost !== undefined && { max_daily_cost: draft.max_daily_cost }),
+    ...(source.max_tool_turns !== undefined && { max_tool_turns: Number(draft.max_tool_turns) }),
+    ...(source.max_retries !== undefined && { max_retries: Number(draft.max_retries) }),
+  }
+}
+function usageProjection(value: unknown): TicketUsage {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) invalidTicketProjection('usage')
+  const source = value as Record<string, unknown>
+  if (source.cost_source !== undefined && source.cost_source !== null && source.cost_source !== 'estimated' && source.cost_source !== 'provider_reported') invalidTicketProjection('usage.cost_source')
+  return {
+    ...(source.tokens !== undefined && { tokens: nonNegativeSafeInteger(source.tokens,'usage.tokens') }),
+    ...(source.input_tokens !== undefined && { input_tokens: nonNegativeSafeInteger(source.input_tokens,'usage.input_tokens') }),
+    ...(source.output_tokens !== undefined && { output_tokens: nonNegativeSafeInteger(source.output_tokens,'usage.output_tokens') }),
+    ...(source.tool_turns !== undefined && { tool_turns: nonNegativeSafeInteger(source.tool_turns,'usage.tool_turns') }),
+    ...(source.retries !== undefined && { retries: nonNegativeSafeInteger(source.retries,'usage.retries') }),
+    ...(source.daily_tokens !== undefined && { daily_tokens: nonNegativeSafeInteger(source.daily_tokens,'usage.daily_tokens') }),
+    ...(source.cost_usd !== undefined && { cost_usd: source.cost_usd === null ? null : exactUsageUsd(source.cost_usd,'usage.cost_usd') }),
+    ...(source.cost_source !== undefined && { cost_source: source.cost_source as TicketUsage['cost_source'] }),
+    ...(source.daily_cost_usd !== undefined && { daily_cost_usd: source.daily_cost_usd === null ? null : exactUsageUsd(source.daily_cost_usd,'usage.daily_cost_usd') }),
+  }
+}
+
+function budgetReasonProjection(value: unknown): BudgetExceededReason | null {
+  if (value === null) return null
+  const reasons = ['ticket_tokens', 'daily_tokens', 'ticket_cost', 'daily_cost', 'tool_turns', 'retries', 'cost_unknown']
+  if (typeof value !== 'string' || !reasons.includes(value)) invalidTicketProjection('budget_reason')
+  return value as BudgetExceededReason
+}
+
 export function ticketFrom(value: unknown): Ticket {
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw new TypeError('Ticket response must be an object.')
   const ticket = { ...value } as Ticket
@@ -85,7 +154,14 @@ export function ticketFrom(value: unknown): Ticket {
       sender_kind: message.sender_kind ?? message.sender,
       segment: message.segment ?? (['collaboration', 'session_link'].includes((message as Message & { kind?: string }).kind || '') ? 'collaboration' : 'activity'),
     }))
-  return ticket
+  const source = value as Record<string, unknown>
+  return {
+    ...ticket,
+    ...(source.version !== undefined && { version: nonNegativeSafeInteger(source.version,'version') }),
+    ...(source.budget !== undefined && { budget: source.budget === null ? null : budgetProjection(source.budget) }),
+    ...(source.usage !== undefined && { usage: source.usage === null ? null : usageProjection(source.usage) }),
+    ...(source.budget_reason !== undefined && { budget_reason: budgetReasonProjection(source.budget_reason) }),
+  }
 }
 
 function validReportStatus(status?: string): Report['status'] {
@@ -113,8 +189,10 @@ export function projectFrom(value: unknown): Project | null {
   return root.project ?? (root.id ? root as Project : null)
 }
 export function ticketResponseFrom(value: unknown): Ticket | null {
-  if (!value || typeof value !== 'object' || !('id' in value)) return null
-  return ticketFrom(value)
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null
+  const candidate = 'id' in value ? value : 'ticket' in value ? (value as { ticket?: unknown }).ticket : null
+  if (!candidate || typeof candidate !== 'object' || Array.isArray(candidate) || !('id' in candidate)) return null
+  return ticketFrom(candidate)
 }
 export interface ArtifactDownloadScope {
   ticketId: string

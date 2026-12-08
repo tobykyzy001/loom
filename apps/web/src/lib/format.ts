@@ -8,11 +8,12 @@ export const statusLabels: Record<TicketStatus, string> = {
   failed: '执行失败',
   cancelled: '已取消',
   reconciling: '待对账',
+  budget_exceeded: '预算耗尽',
 }
 
 export const statusTone: Record<TicketStatus, string> = {
   pending: 'waiting', running: 'active', waiting_approval: 'waiting', succeeded: 'success',
-  failed: 'danger', cancelled: 'neutral', reconciling: 'waiting',
+  failed: 'danger', cancelled: 'neutral', reconciling: 'waiting', budget_exceeded: 'neutral',
 }
 
 export function statusLabel(status: string): string {
@@ -32,6 +33,19 @@ export function formatTime(value?: string, full = false): string {
     month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit',
     ...(full ? { year: 'numeric', second: '2-digit' } : {}),
   }).format(date)
+}
+
+/** Display decimal USD by string manipulation only; never coerce money to float. */
+export function formatUsd(value?: string | null): string {
+  if (value === undefined || value === null || !value.trim()) return '金额未报告'
+  const normalized = value.trim()
+  const match = /^(0|[1-9]\d*)(?:\.(\d{1,6}))?$/.exec(normalized)
+  if (!match) return `${normalized} USD（原始字符串，格式未确认）`
+  const whole = match[1].replace(/\B(?=(\d{3})+(?!\d))/g, ',')
+  const padded = (match[2] ?? '').padEnd(6, '0')
+  const significant = padded.replace(/0+$/, '')
+  const fraction = (significant || '0').padEnd(2, '0')
+  return `$${whole}.${fraction} USD`
 }
 
 export function formatBytes(value?: number): string {

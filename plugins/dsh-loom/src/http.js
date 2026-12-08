@@ -95,12 +95,12 @@ export class LoomHttpClient {
     if (nodeRoute && token === this.clientToken && this.clientToken) {
       throw new Error('Client credential cannot be sent on the node transport')
     }
-    const anonymousNodeRoute = ['/api/v1/nodes/challenge', '/api/v1/nodes/register'].includes(route)
+    const anonymousNodeRoute = ['/api/v1/nodes/challenge', '/api/v1/nodes/enrollment-check', '/api/v1/nodes/register'].includes(route)
     if (nodeRoute && !noAuth && !(typeof token === 'string' && token.trim())) {
       throw new Error('Node transport requires its own nonblank credential; no client-token fallback')
     }
     if (nodeRoute && noAuth && !anonymousNodeRoute) {
-      throw new Error('Anonymous node access is restricted to challenge and initial registration')
+      throw new Error('Anonymous node access is restricted to challenge, enrollment readiness and initial registration')
     }
     if (!/^\/api\/v1\/[A-Za-z0-9/_?&=.-]*$/.test(route)) throw new TypeError('Invalid Loom API route')
     if (signal?.aborted) throw signal.reason instanceof Error ? signal.reason : new Error('Loom HTTP request aborted before fetch')

@@ -40,13 +40,31 @@ test('catalog carries exactly the validated public adapter observation; never ca
   assert.equal(sdk.called.prepare, 1); assert.equal(sdk.called.stream, 0); assert.equal(sdk.called.request, 0)
 })
 
-test('disable, selector ellipsis/foreign provider and missing SDK never scan or fabricate an entry', async () => {
+test('a real non-fixture public route is catalogued from its own observed SDK facts', async () => {
+  const route = { provider: 'deepseek-official', model: 'deepseek-v4-flash' }
+  const facts = { provider: route.provider, id: route.model, name: 'Live provider test double', inputModalities: ['text'], context: { contextWindow: 65536 } }
+  let streamed = 0
+  const sdk = {
+    listProviders: async () => [{ id: route.provider, name: 'DeepSeek' }],
+    listModels: async provider => { assert.equal(provider, route.provider); return [facts] },
+    resolveModelInfo: async (provider, model) => { assert.deepEqual({ provider, model }, route); return facts },
+    prepareCall: async config => ({ config, inputModalities: ['text'], stream: async function * () { streamed++ } }),
+  }
+  const catalog = await inspectModelCatalog({ llm: sdk }, { ...config, ...route }, () => observedAt)
+  assert.equal(catalog.models.length, 1)
+  assert.equal(catalog.models[0].provider, route.provider)
+  assert.equal(catalog.models[0].model, route.model)
+  assert.equal(catalog.models[0].context_window, 65536)
+  assert.equal(streamed, 0)
+})
+
+test('disable, unsafe selector and missing SDK never scan or fabricate an entry', async () => {
   for (const [conf, expected] of [
     [{ ...config, model_text_tasks: false }, 'requested_disabled'],
     [{ ...config, provider: '*' }, 'unsupported_route'],
     [{ ...config, provider: '../../.ssh/credentials' }, 'unsupported_route'],
-    [{ ...config, provider: 'foreign-provider' }, 'unsupported_route'],
-    [{ ...config, model: 'not-an-observed-model' }, 'unsupported_route'],
+    [{ ...config, provider: 'token-provider' }, 'unsupported_route'],
+    [{ ...config, model: 'not/an/observed-model' }, 'unsupported_route'],
   ]) {
     const sdk = llm(); const observation = await inspectModelCatalog({ llm: sdk }, conf, () => observedAt)
     assert.equal(observation.findings[0].state, expected)

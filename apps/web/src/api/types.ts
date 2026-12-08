@@ -1,6 +1,40 @@
 export type Page = 'conversation' | 'activity' | 'devices' | 'projects' | 'plans' | 'memories' | 'skills' | 'access' | 'help'
 export type ProjectMode = 'read_only' | 'read_write'
 export type TicketKind = 'read_summary' | 'edit_file' | 'model_text'
+
+/** Exact base-10 USD, e.g. "0.000001" or "12.50"; never a JavaScript float. */
+export type DecimalUsd = string
+export type UsageCostSource = 'estimated' | 'provider_reported'
+export type BudgetExceededReason = 'ticket_tokens' | 'daily_tokens' | 'ticket_cost' | 'daily_cost' | 'tool_turns' | 'retries' | 'cost_unknown'
+export interface BudgetPolicy {
+  readonly max_tokens_per_ticket?: number
+  readonly max_daily_tokens?: number
+  readonly max_cost_per_ticket?: DecimalUsd
+  readonly max_daily_cost?: DecimalUsd
+  readonly max_tool_turns?: number
+  readonly max_retries?: number
+}
+export interface TicketUsage {
+  readonly tokens?: number
+  readonly input_tokens?: number
+  readonly output_tokens?: number
+  readonly tool_turns?: number
+  readonly retries?: number
+  readonly cost_usd?: DecimalUsd | null
+  readonly cost_source?: UsageCostSource | null
+  /** Central read-only aggregate for the same accounting day; workers omit it in deltas. */
+  readonly daily_tokens?: number
+  /** Optional all-Ticket aggregate for the same accounting day as max_daily_cost. */
+  readonly daily_cost_usd?: DecimalUsd | null
+}
+export interface BudgetExtensionConfirmation {
+  ticket_id: string
+  expected_version: number
+  confirmation: true
+  budget_policy: BudgetPolicy
+  reason: string
+}
+
 export type TicketStatus =
   | 'pending'
   | 'running'
@@ -9,6 +43,7 @@ export type TicketStatus =
   | 'failed'
   | 'cancelled'
   | 'reconciling'
+  | 'budget_exceeded'
 export type ExtendedTicketStatus = TicketStatus | 'cancel_requested'
 
 export type TicketReadableStatus = TicketStatus | 'unknown'
@@ -143,6 +178,12 @@ export interface Ticket {
   updated_at: string
   cancel_requested?: boolean
   grant_digest?: string
+  /** Read-only optimistic-concurrency version supplied by Concierge. */
+  readonly version?: number
+  readonly budget?: BudgetPolicy | null
+  readonly usage?: TicketUsage | null
+  /** null only after an accepted extension; missing/defined reasons remain exhausted. */
+  readonly budget_reason?: BudgetExceededReason | null
   approval?: ApprovalRequest | null
   model_observation?: ModelObservation | null
 }
@@ -521,6 +562,7 @@ export interface NewTicket {
   kind: TicketKind
   relative_path?: string
   content?: string
+  budget_policy?: BudgetPolicy
 }
 
 export interface SourceInstance {

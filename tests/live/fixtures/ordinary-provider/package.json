@@ -1,0 +1,12 @@
+{
+  "name": "@loom/dsh-ordinary-read-zero-network",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Test-only zero-network provider that asks the actual DSH read tool to read one owned document, then emits a fixed ordinary assistant summary.",
+  "type": "module",
+  "exports": { ".": "./index.js" },
+  "files": ["index.js", "cordis.patch.yml"],
+  "dsh": { "bundle": { "patch": "./cordis.patch.yml" } },
+  "engines": { "dsh": "0.2.2-rc.5" },
+  "peerDependencies": { "@deepseek-ai/dsh-llm": "0.2.2-rc.5" }
+}

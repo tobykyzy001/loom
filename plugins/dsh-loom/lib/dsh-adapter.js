@@ -6,19 +6,16 @@ import { stableArtifactId } from './ids.js'
 import { modelRef } from './model-policy.js'
 import { fixtureCodeTask, captureCodeCall, captureCodeResult, hasCodeRecord, codeEvidence } from './code-evidence.js'
 import { boundedReadArtifact, fixtureReadAssignment } from './read-evidence.js'
+import { ordinaryReadArtifact, ordinaryReadAssignment } from './ordinary-read-evidence.js'
+import {
+  captureOrdinaryCodeEvent, hasOrdinaryCodeRecord, ordinaryCodeAssignment,
+  ordinaryCodeEvidence, ordinaryCodePreflight,
+} from './ordinary-code-evidence.js'
+import { inspectDshCapabilities, requireDshCapabilities, supportedDshHostVersion } from './host-compatibility.js'
 
-// Only versions whose relevant public Agent/Session APIs were actually inspected.
-// rc.3 legacy uses its previously accepted assistant read evidence. Current Hosts
-// use the public read projection; old stored artifacts are not rewritten.
-// The optional default preserves old already-signed evidence and unit fixtures; the
-// production `apply` always supplies the version read from the selected Host.
-const VERIFIED_HOST_VERSIONS = new Set(['0.2.2-rc.3', '0.2.2-rc.5'])
-export function supportedDshHostVersion(value = '0.2.2-rc.3') {
-  if (!VERIFIED_HOST_VERSIONS.has(value)) throw new Error('This fixed source-evidence fixture does not accept an unverified DSH host version')
-  return value
-}
+export { supportedDshHostVersion } from './host-compatibility.js'
 
-function captureReadEvent(record, session, event, sessionRef) {
+function captureFixtureReadEvent(record, session, event, sessionRef) {
   if (!record.code_task && event.type === 'tool/call' && event.data?.name === 'loom_fixture_inspect') {
     try {
       const args = JSON.parse(event.data.arguments)
@@ -54,21 +51,75 @@ function captureReadEvent(record, session, event, sessionRef) {
   record.read_records.push(recordOut)
 }
 
+// Ordinary public DSH shapes verified against @deepseek-ai/dsh-session 0.2.2-rc.5:
+// tool/call data carries turn/step/callId/name/raw arguments; tool/result carries
+// turn/step plus a ToolResultMessage. Only this Assignment's attached Session feeds it.
+function captureOrdinaryReadEvent(record, session, event, sessionRef) {
+  if (event.type === 'tool/call' && event.data?.name === 'read') {
+    try {
+      const args = JSON.parse(event.data.arguments)
+      record.read_calls ||= new Map()
+      if (record.read_calls.has(event.data.callId)) { record.read_invalid = true; return }
+      record.read_calls.set(event.data.callId, {
+        name: event.data.name, args, seq: event.seq, turn: event.data.turn, step: event.data.step,
+      })
+    } catch { record.read_invalid = true }
+    return
+  }
+  if (event.type === 'tool/result') {
+    const message = event.data?.message
+    const calls = [...(record.read_calls?.entries() || [])]
+    const match = calls.find(([id]) => message?.toolCallId === id || message?.source?.callId === id)
+    if (!match) {
+      if (message?.name === 'read') record.read_invalid = true
+      return
+    }
+    if (typeof message?.id !== 'string' || !message.id || message.role !== 'tool') {
+      record.read_invalid = true; return
+    }
+    const content = message.content || []
+    const text = content.length === 1 && content[0]?.type === 'text' && typeof content[0].text === 'string'
+      ? content[0].text : null
+    if (text === null) { record.read_invalid = true; return }
+    const [call_id, call] = match
+    const meta = event.data?.meta
+    record.read_records ||= []
+    record.read_records.push({
+      call, call_id, result_id: message.id, result_seq: event.seq,
+      turn: event.data?.turn, step: event.data?.step,
+      result: { path: meta?.path, offset: meta?.offset, lines: meta?.lines, totalLines: meta?.totalLines, text },
+      session: sessionRef(), is_error: message.isError === true,
+    })
+    return
+  }
+  if (event.type === 'assistant/message') {
+    const message = event.data?.message
+    const text = (message?.content || []).filter(block => block?.type === 'text' && typeof block.text === 'string')
+      .map(block => block.text).join('\n')
+    if (text && typeof message?.id === 'string' && message.id && message.role === 'assistant') {
+      record.read_summary_messages ||= []
+      record.read_summary_messages.push({ message_id: message.id, seq: event.seq, text })
+    }
+  }
+}
+
 /**
  * Public DSH Agent/Session adapter; host_version follows the selected installation.
  * Sources are the installed dsh-agent and dsh-session public APIs, never private
  * event types, Session.appendPluginRecord, synthetic transcript, or hidden protocol.
  */
 export class DshAdapter {
-  constructor(ctx, { allowCreation = false, agentSessionId = '', snapshotDir, sessionMapPath = '', allowBoundedFixtureEffects = false, delegationAgentSetup, fixtureCodeTools, hostVersion } = {}) {
+  constructor(ctx, { allowCreation = false, agentSessionId = '', snapshotDir, sessionMapPath = '', allowBoundedFixtureEffects = false, delegationAgentSetup, fixtureCodeTools, hostVersion, requirePublicCapabilities = false } = {}) {
     if (!ctx || typeof ctx.on !== 'function') throw new Error('A real Host Context is required')
     this.ctx = ctx; this.allowCreation = allowCreation; this.agentSessionId = agentSessionId; this.snapshotDir = snapshotDir
     this.hostVersion = supportedDshHostVersion(hostVersion)
+    this.hostCapabilities = inspectDshCapabilities(ctx, this.hostVersion)
+    if (requirePublicCapabilities) requireDshCapabilities(this.hostCapabilities)
     this.allowBoundedFixtureEffects = allowBoundedFixtureEffects
     this.delegationAgentSetup = delegationAgentSetup
     this.fixtureCodeTools = fixtureCodeTools
     this.sessionMapPath = sessionMapPath; this.sessionMap = null
-    this.readCaptureEnabled = supportedDshHostVersion(hostVersion) === '0.2.2-rc.5'
+    this.readCaptureEnabled = this.hostCapabilities.declarations['session.tool-result-projection']
     this.owned = new Map(); this.waiters = new Map(); this.latest = new Map(); this.sequence = new Map()
     this.sessionOwners = new Map()
     this.pendingCancellations = new Set()
@@ -76,6 +127,7 @@ export class DshAdapter {
     this.expiredClaims = new Set()
     this.cancellationDeadlines = new Map()
     this.verificationGates = new Map()
+    this.budgetHookDispose = null
     ctx.on('session/event', (session, event) => {
       const assignmentId = this.sessionOwners.get(session.id)
       if (!assignmentId || this.expiredClaims.has(assignmentId)) return
@@ -99,8 +151,16 @@ export class DshAdapter {
           if (event.type === 'tool/result') captureCodeResult(tracked, { ...(event.data || {}), seq: event.seq }, this.sessionRef(session))
         }
         if (this.readCaptureEnabled && !tracked.code_task && tracked.read_fixture) {
-          // Fixed read projection only; no arbitrary tool or assistant plaintext.
-          captureReadEvent(tracked, session, event, () => this.sessionRef(session))
+          captureFixtureReadEvent(tracked, session, event, () => this.sessionRef(session))
+        }
+        if (this.readCaptureEnabled && !tracked.code_task && !tracked.read_fixture && tracked.read_assignment) {
+          // Ordinary read v2 only for the exact read_summary Assignment. The
+          // private arguments/window stay local; its proof contains only IDs,
+          // sequence facts, independently computed source metadata and summary.
+          captureOrdinaryReadEvent(tracked, session, event, () => this.sessionRef(session))
+        }
+        if (this.readCaptureEnabled && tracked.ordinary_code_task) {
+          captureOrdinaryCodeEvent(tracked, event, () => this.sessionRef(session))
         }
       }
       // During SDK resume a session has a different identity but is the exact live Agent named by our mapping.
@@ -110,7 +170,18 @@ export class DshAdapter {
       if (tracked && tracked.agent.session !== session) return
       if (!tracked && (event.type === 'turn/end' || !replacement || replacement.session !== session)) return
       if (!tracked) this.sequence.set(assignmentId, { agent: replacement, owned: false, dispose: async () => {}, refReported: true, last_seq: session.seq })
-      this.sequence.get(assignmentId).last_seq = event.seq
+      const current = this.sequence.get(assignmentId)
+      if (event.type === 'turn/start' && (current.request_seq === undefined || event.seq >= current.request_seq)) {
+        // Set this before the guard's synchronous hook cancel; a reentrant real
+        // turn/end for the same Turn must be eligible to settle its waiter.
+        current.active_turn = event.data?.turn
+        current.turn_started_observed = true
+      }
+      if (current.budgetGuard && (current.request_seq === undefined || event.seq >= current.request_seq)) {
+        const reason = current.budgetGuard.observeEvent(event)
+        if (reason) this.stopForBudget(assignmentId, current, reason)
+      }
+      current.last_seq = event.seq
       this.sequence.get(assignmentId).session_ref = {
         session_id: session.id, harness: 'dsh', host_api: this.hostVersion, protocol: 'dsh-session-log', observed_seq: event.seq,
       }
@@ -175,9 +246,6 @@ export class DshAdapter {
         }
         this.latest.set(assignmentId, previous)
       }
-      if (event.type === 'turn/start' && (tracked?.request_seq === undefined || event.seq >= tracked.request_seq)) {
-        tracked.active_turn = event.data?.turn
-      }
       if (event.type === 'turn/end') {
         const waiter = this.waiters.get(assignmentId)
         if (!waiter) return
@@ -193,7 +261,13 @@ export class DshAdapter {
           else if (reason?.kind === 'aborted') {
             tracked.abort_reason = reason.reason?.kind || 'unknown'
             tracked.abort_seq = event.seq
-            const startedCodeWork = Boolean(tracked.code_task) && [...(tracked.code_calls?.values() || [])].some(call => call.name === 'loom_fixture_code_edit')
+            if (tracked.budget_stop && tracked.budgetGuard) {
+              waiter.reject(tracked.budgetGuard.exceeded(tracked.budget_stop.reason,
+                `Budget ${tracked.budget_stop.reason} stopped the bound Agent; the SDK observed a hook cancellation, not a user cancellation`))
+              return
+            }
+            const startedCodeWork = (Boolean(tracked.code_task) && [...(tracked.code_calls?.values() || [])].some(call => call.name === 'loom_fixture_code_edit'))
+              || (Boolean(tracked.ordinary_code_task) && [...(tracked.ordinary_code_calls?.values() || [])].some(call => ['edit', 'write', 'apply_patch', 'str_replace_editor', 'bash'].includes(call.name)))
             if (startedCodeWork) {
               waiter.reject(Object.assign(new Error('The scoped code work was aborted after a tool began; file and verification outcomes need reconciliation.'), {
                 state: 'unknown', cancel_acknowledged: tracked.cancel_requested === true, aborted_user: reason.reason?.kind === 'user', reason,
@@ -201,7 +275,8 @@ export class DshAdapter {
             } else waiter.reject(Object.assign(new Error(`DSH turn was aborted (${reason.reason?.kind || 'unknown'})`), { state: 'cancelled', cancel_acknowledged: true, reason }))
           }
           else {
-            const codeTask = this.sequence.get(assignmentId)?.code_task
+            const currentRecord = this.sequence.get(assignmentId)
+            const codeTask = currentRecord?.code_task || currentRecord?.ordinary_code_task
             // A terminal Agent interrupted/failed outcome does not prove the
             // bounded file effects never started. Complete their proof before choosing failed vs unknown.
             if (codeTask && ['error', 'failed'].includes(reason?.kind)) {
@@ -220,6 +295,84 @@ export class DshAdapter {
     return Boolean(agents && typeof agents.create === 'function' && typeof agents.resume === 'function'
       && typeof agents.get === 'function' && typeof agents.list === 'function')
   }
+  ensureBudgetHooks() {
+    if (this.budgetHookDispose) return
+    // Public Agent pre-step waterfall: a rejected decision is returned without
+    // calling next(), so the proposed Provider request is never dispatched.
+    this.budgetHookDispose = this.ctx.on('agent/pre-step', async (payload, next) => {
+      const assignmentId = this.sessionOwners.get(payload?.agent?.session?.id)
+      const record = assignmentId ? this.sequence.get(assignmentId) : null
+      if (!record?.budgetGuard || record.agent !== payload.agent) return next()
+      try {
+        record.budgetGuard.beforeProviderStep()
+        if (record.budget_stop) return { kind: 'reject' }
+        return await next()
+      } catch (error) {
+        record.budget_error = error
+        if (error.budget_reason) this.stopForBudget(assignmentId, record, error.budget_reason)
+        return { kind: 'reject' }
+      }
+    }) || (() => {})
+  }
+  stopForBudget(assignmentId, record, reason) {
+    const first = !record.budget_stop
+    record.budget_stop = { reason: reason || record.budgetGuard?.reason }
+    // The public cause vocabulary deliberately uses hook, never user/parent.
+    if (first && record.request_started === true && record.agent?.status === 'running') {
+      record.agent.cancel({ kind: 'hook', reason: `loom_budget_exceeded:${record.budget_stop.reason}` })
+    }
+  }
+  async budgetOutcome(assignment, config, record, error) {
+    let observed = { effects: [], artifacts: [] }
+    const current = record || this.sequence.get(assignment.id)
+    try {
+      if (current) observed = await this.boundedFileEffects(assignment, config, current)
+    } catch (proofError) {
+      observed = { state: 'unknown', summary: proofError.message, effects: [], artifacts: [], evidence: current?.code_tool_records || current?.tool_records || [] }
+    }
+    const uncertain = (current?.tool_records || []).filter(entry => ['loom_fixture_write', 'loom_fixture_delegate_write'].includes(entry.call?.name)
+      && (entry.possible_effect === true || entry.result?.created === true || entry.invalid_error))
+    const uncertainCode = (current?.code_tool_records || []).filter(entry => entry.call?.name === 'loom_fixture_code_edit'
+      && (entry.possible_effect === true || entry.invalid_error || entry.is_error))
+    const uncertainOrdinary = [...(current?.ordinary_code_calls || [])].flatMap(([call_id, call]) => call ? [{ call_id, call, possible_effect: true }] : [])
+    if ((observed.effects || []).length === 0 && (uncertain.length || uncertainCode.length || uncertainOrdinary.length)) {
+      const identity = [...uncertain, ...uncertainCode, ...uncertainOrdinary].map(entry => entry.call_id || entry.result_id || 'unknown').join(':')
+      const evidence = observed.evidence || [...uncertain, ...uncertainCode, ...uncertainOrdinary]
+      observed.effects = [{ effect_id: stableArtifactId(`${assignment.id}:budget-effect-unknown:${identity}`),
+        ticket_id: assignment.ticket_id, assignment_id: assignment.id, node_id: assignment.node_id,
+        attempt: assignment.attempt, input_digest: error.digest || '', status: 'unknown', evidence, artifacts: [] }]
+    }
+    if (!(observed.artifacts || []).length) {
+      const text = (this.latest.get(assignment.id)?.full_text || '').slice(0, 64_000)
+      if (text && assignment.kind === 'model_text' && config.modelObservation && config.textRoute) {
+        const bytes = Buffer.from(JSON.stringify({ schema: 'loom.model-text-result.v1', source: 'dsh_llm_stream', text }, null, 2))
+        const routeRef = modelRef(assignment, config.textRoute, config.modelObservation, text.trim().length > 0,
+          { sha256: createHash('sha256').update(bytes).digest('hex') })
+        const artifactId = stableArtifactId(`${assignment.id}:model_text:${config.textRoute.provider}:${config.textRoute.model}`)
+        const metadata = { name: `loom-model_text-${assignment.id}.json`, media_type: 'application/json', origin_node_id: assignment.node_id,
+          model_ref: routeRef, parents: [], evidence: [{ source: 'dsh_public_llm', model_ref: routeRef, session: this.sessionRef(current.agent.session) }] }
+        observed.artifact = { artifact_id: artifactId, bytes, metadata }
+      } else if (text && assignment.kind !== 'model_text' && current?.agent?.session) {
+        const bytes = Buffer.from(JSON.stringify({ source: 'dsh-assistant-messages', assignment_id: assignment.id, text }, null, 2))
+        observed.content = bytes
+        observed.metadata = { name: `loom-session-${assignment.id}.json`, media_type: 'application/json', origin_node_id: assignment.node_id,
+          parents: [], evidence: [{ source: 'dsh-session-log', session_id: current.agent.session.id, observed_seq: current.agent.session.seq }],
+          size_bytes: bytes.length, sha256: createHash('sha256').update(bytes).digest('hex') }
+      }
+    }
+    const partial = { ...error, ...observed,
+      state: error.state || 'budget_exceeded', summary: error.summary || error.message,
+      session_ref: error.session_ref || current?.session_ref,
+      // Budget stop is not user cancellation acknowledgement, even if a later
+      // central stop intent races with the already observed budget terminal.
+      cancel_acknowledged: false,
+      stop_boundary: { kind: 'budget_guard', reason: error.budget_reason,
+        agent_cancel_kind: 'hook', effects_preserved: true } }
+    return current?.budgetGuard ? current.budgetGuard.finish(partial) : partial
+  }
+  finishBudgetResult(record, result) {
+    return record?.budgetGuard ? record.budgetGuard.finish(result) : result
+  }
   async boundedFileEffects(assignment, config, record) {
     if (hasCodeRecord(record)) {
       if (!this.fixtureCodeTools || !record.code_task) {
@@ -228,6 +381,9 @@ export class DshAdapter {
       }
       const root = await codeEvidence(assignment, config.projectRoot || assignment.grant?.project_root, record.code_task, record)
       if (root) return root
+    }
+    if (hasOrdinaryCodeRecord(record)) {
+      return ordinaryCodeEvidence(assignment, config.projectRoot || assignment.grant?.project_root, record)
     }
     const toolRecords = record?.tool_records || []
     const evidenceScope = assignment.kind === 'edit_file'
@@ -317,14 +473,20 @@ export class DshAdapter {
       await import('node:fs/promises').then(({ rename }) => rename(file, this.sessionMapPath))
     } finally { await import('node:fs/promises').then(({ rm }) => rm(file, { force: true })).catch(() => {}) }
   }
-  async attach(assignment, { provider, model, reasoningEffort, maxTokens, projectRoot, reportLink, provenance } = {}) {
+  async attach(assignment, { provider, model, reasoningEffort, maxTokens, projectRoot, reportLink, provenance, budgetGuard } = {}) {
     const codeTask = fixtureCodeTask(assignment)
+    const ordinaryCodeTask = !codeTask && !this.fixtureCodeTools && !this.allowBoundedFixtureEffects
+      ? ordinaryCodeAssignment(assignment) : null
     if (codeTask && typeof this.fixtureCodeTools !== 'function') {
       throw new Error('Explicit source-code fixture tools are disabled and must not be inferred from a model response')
     }
     if (!this.available) throw new Error('Unsupported executor: live ctx.agents surface is unavailable')
+    if (budgetGuard) this.ensureBudgetHooks()
     const existing = this.sequence.get(assignment.id)
-    if (existing) return existing
+    if (existing) {
+      if (budgetGuard) existing.budgetGuard = budgetGuard
+      return existing
+    }
     const sessionMap = await this.loadSessionMap()
     const ownedSessionId = sessionMap.get(assignment.id)
     if (this.fixtureCodeTools && (this.agentSessionId || ownedSessionId)) {
@@ -378,10 +540,12 @@ export class DshAdapter {
         ...(reasoningEffort ? { reasoningEffort } : {}), ...(maxTokens ? { maxTokens } : {}) } })
     }
     const record = { agent: handle.agent, owned: Boolean(handle.owned), dispose: ownedDispose(handle),
-      last_seq: handle.agent.session.seq, refReported: false }
+      last_seq: handle.agent.session.seq, refReported: false, budgetGuard: budgetGuard || null }
     this.sequence.set(assignment.id, record)
     record.code_task = codeTask
+    record.ordinary_code_task = ordinaryCodeTask
     record.read_fixture = fixtureReadAssignment(assignment) !== null
+    record.read_assignment = ordinaryReadAssignment(assignment) !== null
     this.sessionOwners.set(handle.agent.session.id, assignment.id)
     await this.persistSessionMap(assignment.id, handle.agent.session.id)
     await reportLink(this.sessionRef(handle.agent.session))
@@ -398,12 +562,21 @@ export class DshAdapter {
     finally { this.attachClaims.delete(assignment.id) }
   }
   async executeClaim(assignment, config) {
+    // This fence precedes Agent creation/resume as well as followup: a missing
+    // budget cannot be recovered by doing a real step first and reporting later.
+    config.budgetGuard?.beforeAgent()
+    const ordinaryCodeTask = !this.fixtureCodeTools && !this.allowBoundedFixtureEffects
+      ? ordinaryCodeAssignment(assignment) : null
+    const ordinaryPreflight = ordinaryCodeTask
+      ? await ordinaryCodePreflight(assignment, config.projectRoot || assignment.grant?.project_root) : null
     const { agent } = await this.attach(assignment, config)
     const tracked = this.sequence.get(assignment.id)
+    if (tracked && ordinaryPreflight) tracked.ordinary_code_preflight = ordinaryPreflight
     if (tracked?.pre_start_outcome) return { ...tracked.pre_start_outcome }
     if (tracked) {
       tracked.request_seq = Number.isSafeInteger(tracked.last_seq) ? tracked.last_seq : 0
       tracked.active_turn = undefined
+      tracked.turn_started_observed = false
       tracked.request_started = false
     }
     const { promise: settled, resolve, reject } = Promise.withResolvers()
@@ -438,19 +611,34 @@ export class DshAdapter {
       const content = [{ type: 'text', text: objective + (config.provenance
          ? `\nVerified source delegation: call only the scoped delegated HTML tool. LOOM_FIXTURE_DELEGATE parent_artifact=${config.provenance.ref.artifact_id} sha256=${config.provenance.ref.sha256}`
          : '') }]
-      agent.followup(Object.freeze({ id: randomUUID(), role: 'user', content: Object.freeze(content), source: Object.freeze({ kind: 'loom' }) }))
       if (tracked) tracked.request_started = true
+      try {
+        agent.followup(Object.freeze({ id: randomUUID(), role: 'user', content: Object.freeze(content), source: Object.freeze({ kind: 'loom' }) }))
+      } catch (error) {
+        // A synchronously rejected inbox append is not an issued request.
+        if (tracked && !tracked.turn_started_observed) tracked.request_started = false
+        throw error
+      }
       await settled
+      const current = this.sequence.get(assignment.id)
+      if (current?.budget_error && !current.budget_stop) throw current.budget_error
+      if (current?.budgetGuard?.reason) {
+        return this.budgetOutcome(assignment, config, current,
+          current.budgetGuard.exceeded(current.budgetGuard.reason))
+      }
       const snapshot = this.latest.get(assignment.id)
-      const terminal = this.sequence.get(assignment.id)?.code_outcome_requires_review
-      if ((!snapshot || !snapshot.full_text) && terminal?.kind !== 'error' && !this.readCaptureEnabled) throw new Error('DSH completed without an assistant message; no success can be inferred')
+      const terminal = current?.code_outcome_requires_review
+      const incompleteUsage = current?.budgetGuard?.incompleteUsage === true
+      if ((!snapshot || !snapshot.full_text) && terminal?.kind !== 'error' && !this.readCaptureEnabled && !incompleteUsage) throw new Error('DSH completed without an assistant message; no success can be inferred')
       // A recognized real read can succeed without trusting or publishing the
       // followup assistant narration. All other outcomes keep their old paths.
-      const readResult = this.readCaptureEnabled && tracked?.read_fixture
-        ? await boundedReadArtifact(assignment, config.projectRoot || assignment.grant?.project_root, this.sequence.get(assignment.id))
+      const readResult = this.readCaptureEnabled && tracked?.read_assignment
+        ? tracked.read_fixture
+          ? await boundedReadArtifact(assignment, config.projectRoot || assignment.grant?.project_root, this.sequence.get(assignment.id))
+          : await ordinaryReadArtifact(assignment, config.projectRoot || assignment.grant?.project_root, this.sequence.get(assignment.id))
         : null
-      if (readResult) return readResult
-      if ((!snapshot || !snapshot.full_text) && terminal?.kind !== 'error') throw new Error('DSH completed without an assistant message; no success can be inferred')
+      if (readResult) return this.finishBudgetResult(current, readResult)
+      if ((!snapshot || !snapshot.full_text) && terminal?.kind !== 'error' && !incompleteUsage) throw new Error('DSH completed without an assistant message; no success can be inferred')
       const fileEvidence = await this.boundedFileEffects(assignment, config, this.sequence.get(assignment.id))
       if (fileEvidence.state === 'unknown') {
         // Keep all original cancellation/uncertainty evidence. Only the fixed
@@ -458,19 +646,21 @@ export class DshAdapter {
         // reason may refine its otherwise generic missing-message fallback.
         const current = this.sequence.get(assignment.id)
         const reason = current?.code_outcome_requires_review
-        return { ...fileEvidence, artifacts: [], session_ref: current?.session_ref,
-          ...(reason?.kind === 'error' ? { summary: 'A source edit was followed by a real tool/adapter failure. No verified source/test Artifact can certify the outcome; no completed verification or cancellation is inferred.' } : {}) }
+        return this.finishBudgetResult(current, { ...fileEvidence,
+          artifacts: current?.ordinary_code_task ? (fileEvidence.artifacts || []) : [], session_ref: current?.session_ref,
+          ...(reason?.kind === 'error' ? { summary: 'A source edit was followed by a real tool/adapter failure. Confirmed v2 byte facts remain distinct from the unknown final task outcome.' } : {}) })
       }
       if (assignment.kind === 'edit_file' && !fileEvidence.effects?.length && fileEvidence.state !== 'failed') {
         // Unresolved tool/size facts never authorize a successful file report.
         throw new Error('A file-write assignment completed without a verified actual file Effect')
       }
-      if (this.sequence.get(assignment.id)?.code_outcome_requires_review && hasCodeRecord(this.sequence.get(assignment.id))
+      if (this.sequence.get(assignment.id)?.code_outcome_requires_review
+        && (hasCodeRecord(this.sequence.get(assignment.id)) || hasOrdinaryCodeRecord(this.sequence.get(assignment.id)))
         && fileEvidence.state === 'succeeded') {
-        return { ...fileEvidence, state: 'unknown', summary: 'The Agent terminated abnormally after verified source/test output; task completion stays unknown and does not become a success from test output alone.' }
+        return this.finishBudgetResult(current, { ...fileEvidence, state: 'unknown', summary: 'The Agent terminated abnormally after verified source/test output; task completion stays unknown and does not become a success from test output alone.' })
       }
-      if (fileEvidence.state === 'failed' && !fileEvidence.artifacts?.length) return { ...fileEvidence, content: Buffer.from(JSON.stringify({ tool_rejection: true, session_ref: fileEvidence.session_ref, evidence: fileEvidence.evidence })), artifacts: [] }
-      const text = snapshot.full_text.slice(0, 64_000)
+      if (fileEvidence.state === 'failed' && !fileEvidence.artifacts?.length) return this.finishBudgetResult(current, { ...fileEvidence, content: Buffer.from(JSON.stringify({ tool_rejection: true, session_ref: fileEvidence.session_ref, evidence: fileEvidence.evidence })), artifacts: [] })
+      const text = (snapshot?.full_text || '').slice(0, 64_000)
       if (assignment.kind === 'model_text') {
         if (!config.modelObservation || !config.textRoute) throw new Error('model_text requires a confirmed public route observation')
         const bytes = Buffer.from(JSON.stringify({ schema: 'loom.model-text-result.v1', source: 'dsh_llm_stream', text }, null, 2))
@@ -479,16 +669,16 @@ export class DshAdapter {
         const artifactId = stableArtifactId(`${assignment.id}:model_text:${config.textRoute.provider}:${config.textRoute.model}`)
         const metadata = { name: `loom-model_text-${assignment.id}.json`, media_type: 'application/json', origin_node_id: assignment.node_id,
           model_ref: routeRef, parents: [], evidence: [{ source: 'dsh_public_llm', model_ref: routeRef, session: this.sessionRef(agent.session) }] }
-        return { state: 'succeeded', summary: 'Observed a text response from the explicitly selected public SDK model route.',
+        return this.finishBudgetResult(current, { state: 'succeeded', summary: 'Observed a text response from the explicitly selected public SDK model route.',
           artifact: { artifact_id: artifactId, bytes, metadata }, session_ref: this.sessionRef(agent.session),
-          effects: [], artifacts: [], metadata }
+          effects: [], artifacts: [], metadata })
       }
       if (fileEvidence.artifacts?.length) {
         const metadata = fileEvidence.artifacts[0].metadata
         if (this.snapshotDir) await writeFile(join(this.snapshotDir, `${assignment.id}.html`), fileEvidence.artifacts[0].bytes, { mode: 0o600, flag: 'wx' })
-        return { state: fileEvidence.state || 'succeeded', summary: fileEvidence.summary || 'DSH Agent produced a verified file effect through ordinary public tool results.',
+        return this.finishBudgetResult(current, { state: fileEvidence.state || 'succeeded', summary: fileEvidence.summary || 'DSH Agent produced a verified file effect through ordinary public tool results.',
           effects: fileEvidence.effects, artifacts: fileEvidence.artifacts, session_ref: this.sessionRef(agent.session),
-          evidence: [{ source: 'dsh-tool-result', session_ref: this.sessionRef(agent.session), artifact_ids: fileEvidence.artifacts.map((item) => item.artifact_id) }], metadata }
+          evidence: [{ source: 'dsh-tool-result', session_ref: this.sessionRef(agent.session), artifact_ids: fileEvidence.artifacts.map((item) => item.artifact_id) }], metadata })
       }
       const bytes = Buffer.from(JSON.stringify({ source: 'dsh-assistant-messages', assignment_id: assignment.id, text }, null, 2))
       const metadata = { name: `loom-session-${assignment.id}.json`, media_type: 'application/json', origin_node_id: assignment.node_id,
@@ -496,15 +686,18 @@ export class DshAdapter {
         parents: [], evidence: [{ source: 'dsh-session-log', session_id: agent.session.id, observed_seq: agent.session.seq }] }
       if (this.snapshotDir) await writeFile(join(this.snapshotDir, `${assignment.id}.json`), bytes, { mode: 0o600, flag: 'wx' })
       const outcome = fileEvidence.state === 'failed' ? 'failed' : 'succeeded'
-      return { state: outcome, summary: outcome === 'failed' ? fileEvidence.summary : 'DSH Agent completed an observed turn; report text is collected from ordinary Session messages.',
-        content: bytes, metadata: { ...metadata, size_bytes: bytes.length, sha256: (await import('node:crypto')).createHash('sha256').update(bytes).digest('hex') }, session_ref: this.sessionRef(agent.session), effects: [] }
+      return this.finishBudgetResult(current, { state: outcome, summary: outcome === 'failed' ? fileEvidence.summary : 'DSH Agent completed an observed turn; report text is collected from ordinary Session messages.',
+        content: bytes, metadata: { ...metadata, size_bytes: bytes.length, sha256: (await import('node:crypto')).createHash('sha256').update(bytes).digest('hex') }, session_ref: this.sessionRef(agent.session), effects: [] })
     } catch (error) {
       const state = this.sequence.get(assignment.id)
+      if (error.state === 'budget_exceeded') return this.budgetOutcome(assignment, config, state, error)
       // A real user abort may leave known write effects without a known final task outcome.
-      if (error.aborted_user && state?.code_task && state.cancel_requested === true && state.abort_reason === 'user') {
+      if (error.aborted_user && (state?.code_task || state?.ordinary_code_task) && state.cancel_requested === true && state.abort_reason === 'user') {
         let partial
         try {
-          partial = await codeEvidence(assignment, config.projectRoot || assignment.grant?.project_root, state.code_task, state, { cancelled: true })
+          partial = state.ordinary_code_task
+            ? await ordinaryCodeEvidence(assignment, config.projectRoot || assignment.grant?.project_root, state, { cancelled: true })
+            : await codeEvidence(assignment, config.projectRoot || assignment.grant?.project_root, state.code_task, state, { cancelled: true })
           // Reconcile exact source effects without declaring overall completion.
         } catch (proofError) {
           partial = { state: 'unknown', summary: `Cancellation interrupted source work and its byte proof could not be completed: ${proofError.message}`, effects: [], artifacts: [] }
@@ -514,8 +707,9 @@ export class DshAdapter {
       // Preserve the original cancellation acknowledgement and observed result.
       // A cancelled/aborted Session is not repackaged as a tool rejection.
       error.session_ref ||= state?.session_ref
-      const codeOutcomeUncertain = this.sequence.get(assignment.id)?.code_task && error.state !== 'cancelled'
-      if (codeOutcomeUncertain || (!['cancelled', 'failed'].includes(error.state) && this.sequence.get(assignment.id)?.refReported)) error.state = 'unknown'
+      const currentRecord = this.sequence.get(assignment.id)
+      const codeOutcomeUncertain = (currentRecord?.code_task || currentRecord?.ordinary_code_task) && error.state !== 'cancelled'
+      if (codeOutcomeUncertain || (!['cancelled', 'failed'].includes(error.state) && currentRecord?.refReported)) error.state = 'unknown'
       process.stderr.write(`[loom-local-node] DSH execution error ${assignment.id}: ${error.message}\n`)
       throw error
     } finally {
@@ -592,6 +786,7 @@ export class DshAdapter {
     const agent = entry?.agent
     const id = agent?.session?.id
     try {
+      if (entry?.budget_stop) return true
       if (entry && typeof id === 'string' && this.sessionOwners.get(id) === assignmentId
         && entry.request_started === true && agent?.status === 'running') {
         agent.cancel({ kind: 'user' })
@@ -611,11 +806,18 @@ export class DshAdapter {
     // Resolve every owner-scoped bounded gate when the plugin is torn down.
     for (const gate of this.verificationGates.values()) { clearTimeout(gate.timer); gate.resolve() }
     this.pendingCancellations.clear()
+    if (this.budgetHookDispose) this.budgetHookDispose()
+    this.budgetHookDispose = null
     for (const timer of this.cancellationDeadlines.values()) clearTimeout(timer)
     this.cancellationDeadlines.clear()
     this.attachClaims.clear()
     this.verificationGates.clear()
-    for (const agent of this.agents()) { if (agent.status === 'running') agent.cancel({ kind: 'user' }) }
+    for (const record of this.sequence.values()) {
+      const agent = record.agent
+      if (agent.status === 'running') agent.cancel(record.budget_stop
+        ? { kind: 'hook', reason: `loom_budget_exceeded:${record.budget_stop.reason}` }
+        : { kind: 'user' })
+    }
     for (const entry of this.waiters.values()) entry.reject(Object.assign(new Error('Loom plugin disposing'), { state: 'unknown' }))
     this.waiters.clear()
     // Existing/attached user agents are not Loom's disposal capability.

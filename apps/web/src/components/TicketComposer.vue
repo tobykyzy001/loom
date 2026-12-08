@@ -1,19 +1,23 @@
 <script setup lang="ts">
-import { computed, reactive, watch } from 'vue'
+import { computed, reactive, ref, watch } from 'vue'
 import type { NewTicket, Project, TicketKind } from '../api/types'
+import { budgetPolicyError, budgetPolicyFromDraft, defaultBudgetPolicyDraft, type BudgetPolicyDraft } from '../lib/budgetPolicy'
 import { safeRelativePath } from '../lib/format'
 import AppIcon from './AppIcon.vue'
+import BudgetPolicyFields from './BudgetPolicyFields.vue'
 
 const props = defineProps<{ projects: Project[]; isNew: boolean; busy?: boolean; error?: string }>()
 const emit = defineEmits<{ submit: [ticket: NewTicket]; 'add-project': [] }>()
 const form = reactive<NewTicket & { project_id: string }>({ project_id: '', objective: '', kind: 'read_summary', relative_path: '', content: '' })
+const budgetEnabled = ref(false)
+const budgetDraft = ref<BudgetPolicyDraft>(defaultBudgetPolicyDraft())
 const localError = computed(() => {
   if (!form.objective.trim()) return '请描述要完成的任务。'
   if (!form.project_id) return '请先选择一个项目。'
   if (form.relative_path && !safeRelativePath(form.relative_path)) return '请使用项目内相对路径，不能含 ..、绝对路径或反斜杠。'
   if (form.kind === 'edit_file' && (!form.relative_path || !safeRelativePath(form.relative_path))) return '写入文件需要一个安全的项目相对路径。'
   if (form.kind === 'edit_file' && (form.content?.length ?? 0) > 100_000) return 'M0 写入正文不能超过 100,000 字符。'
-  return ''
+  return budgetPolicyError(budgetDraft.value, budgetEnabled.value)
 })
 const readOnly = computed(() => props.projects.find(p => p.id === form.project_id)?.mode === 'read_only')
 
@@ -23,6 +27,8 @@ watch(() => props.isNew, isNew => {
     form.kind = 'read_summary'
     form.relative_path = ''
     form.content = ''
+    budgetEnabled.value = false
+    budgetDraft.value = defaultBudgetPolicyDraft()
   }
 }, { immediate: true })
 watch(() => props.projects, projects => {
@@ -33,7 +39,13 @@ watch(() => props.projects, projects => {
 function setKind(kind: TicketKind) { form.kind = kind }
 function submit() {
   if (localError.value || props.busy) return
-  emit('submit', { ...form, objective: form.objective.trim(), relative_path: form.relative_path?.trim() })
+  const budgetPolicy = budgetPolicyFromDraft(budgetDraft.value, budgetEnabled.value)
+  emit('submit', {
+    ...form,
+    objective: form.objective.trim(),
+    relative_path: form.relative_path?.trim(),
+    ...(budgetPolicy ? { budget_policy: budgetPolicy } : {}),
+  })
 }
 </script>
 
@@ -79,8 +91,10 @@ function submit() {
       <span class="source-pill"><AppIcon name="document" :size="12" />项目已授权目录</span>
       <span class="muted small">以简报执行读取任务，不修改原文件。</span>
     </div>
+    <div class="inline-note live-budget-note"><AppIcon name="shield" :size="15" /><span><strong>Live 默认关闭。</strong>此处只提交 budget_policy 上限，不会选择或启动付费 Provider，也不代表已具备 Live 执行能力；真实执行仍以中心能力、授权和明确配置为准。</span></div>
+    <BudgetPolicyFields v-model="budgetDraft" v-model:enabled="budgetEnabled" id-prefix="new-ticket-budget" :disabled="busy" />
     <div v-if="!isNew" class="inline-note composer-existing"><AppIcon name="activity" :size="16" />你正在查看一个已创建的任务。请在下方检查状态，或从右上角新建任务。</div>
-    <p v-if="error || (localError && form.objective && form.relative_path)" class="form-error" role="alert">{{ error || localError }}</p>
+    <p v-if="error || (localError && form.objective)" class="form-error" role="alert">{{ error || localError }}</p>
     <div class="composer-submit">
       <span class="muted small">创建后仍为待执行，直到获得匹配的执行授权。</span>
       <button class="button primary submit-button" :disabled="busy || !!localError" title="" @click="submit">
@@ -89,3 +103,9 @@ function submit() {
     </div>
   </section>
 </template>
+
+<style scoped>
+.live-budget-note { background: #f8f7fb; }
+.live-budget-note strong { font-weight: 650; }
+.live-budget-note span { min-width: 0; }
+</style>

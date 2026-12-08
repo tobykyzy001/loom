@@ -51,6 +51,8 @@ pub enum ProtocolError {
     ReportTerminal,
     #[error("report evidence is inconsistent: {0}")]
     InvalidReport(&'static str),
+    #[error("invalid budget policy or usage: {0}")]
+    InvalidBudget(&'static str),
     #[error("artifact reference is invalid: {0}")]
     InvalidArtifact(&'static str),
     #[error("artifact content hash or byte length does not match the reference")]

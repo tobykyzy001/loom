@@ -5,8 +5,11 @@ import { canonical, readJson, sha256, writeJsonAtomic } from './util.js'
 const EMPTY = { version: 1, outbox: [], assignments: {}, completions: {} }
 /** Explicitly plugin-owned node state, not an alternative session or cross-node authority. */
 export class NodeState extends EventEmitter {
-  static async open(stateDir) {
+  static async open(stateDir, { completionErrorStrategy = 'failed' } = {}) {
     const state = new NodeState(join(stateDir, 'node-state.json'))
+    if (!['failed', 'observed'].includes(completionErrorStrategy)) throw new TypeError('Invalid completion error strategy')
+    // Process-only host adaptation; never serialize this option into NodeState v1.
+    state.completionErrorStrategy = completionErrorStrategy
     const data = await readJson(state.file, structuredClone(EMPTY))
     if (data.version !== 1 || !Array.isArray(data.outbox)
       || !data.assignments || typeof data.assignments !== 'object' || Array.isArray(data.assignments)
@@ -28,7 +31,7 @@ export class NodeState extends EventEmitter {
     await state.flush()
     return state
   }
-  constructor(file) { super(); this.file = file; this.setMaxListeners(20); this.queue = Promise.resolve(); this.onceInFlight = new Map() }
+  constructor(file) { super(); this.file = file; this.setMaxListeners(20); this.queue = Promise.resolve(); this.onceInFlight = new Map(); this.completionErrorStrategy = 'failed' }
   flush() {
     const promise = this.queue.then(() => writeJsonAtomic(this.file, this.data))
     this.queue = promise.catch(() => {})
@@ -106,10 +109,24 @@ export class NodeState extends EventEmitter {
     if (this.data.assignments[key]?.cancel_requested) {
       return this.complete(key, { ...pending, state: 'cancelled', summary: 'Cancelled before the operation started.', artifacts: [], effects: [] })
     }
+    // Once the actual operation has started, its explicitly observed terminal
+    // fields must not be captured later as an ordinary executor exception.
     let result
     try { result = await operation() } catch (error) {
-      result = { state: 'failed', summary: error?.message || `Deterministic execution failed with ${typeof error}`, artifact: null, effect: null,
-        ...(error?.code ? { code: error.code } : {}) }
+      result = this.completionErrorStrategy === 'observed'
+        ? { state: ['unknown', 'cancelled', 'failed', 'budget_exceeded'].includes(error?.state) ? error.state : 'unknown',
+          summary: error?.message || `Observed execution failed with ${typeof error}`,
+          ...(error?.cancel_acknowledged !== undefined ? { cancel_acknowledged: error.cancel_acknowledged === true } : {}),
+          ...(error?.session_ref ? { session_ref: error.session_ref } : {}),
+          ...(error?.stop_boundary ? { stop_boundary: error.stop_boundary } : {}),
+          ...(error?.usage ? { usage: error.usage } : {}),
+          ...(error?.budget_reason ? { budget_reason: error.budget_reason } : {}),
+          ...(error?.budget_guard ? { budget_guard: error.budget_guard } : {}),
+          ...(Array.isArray(error?.artifacts) ? { artifacts: [...error.artifacts] } : {}),
+          ...(Array.isArray(error?.effects) ? { effects: [...error.effects] } : {}),
+          ...(error?.code ? { code: error.code } : {}) }
+        : { state: 'failed', summary: error?.message || `Deterministic execution failed with ${typeof error}`, artifact: null, effect: null,
+          ...(error?.code ? { code: error.code } : {}) }
     }
     return this.complete(key, { ...pending, ...result, digest, assignment_id: key })
   }
