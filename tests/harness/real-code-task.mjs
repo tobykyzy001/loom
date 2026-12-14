@@ -18,6 +18,7 @@ import { startRustConcierge } from '../../scripts/fixtures/rust-server.mjs'
 import { LoomHttpClient } from '../../packages/node-client/src/http.js'
 import { CODE_FIXTURE_SOURCE, CODE_FIXTURE_TEST } from './fixtures/stub-provider/code-tools.js'
 import { sha256 } from '../../packages/node-client/src/util.js'
+import { supportedDshHostVersion } from '../../plugins/dsh-loom/lib/host-compatibility.js'
 import { chromium } from '../browser/node_modules/playwright-core/index.mjs'
 
 const output = process.env.LOOM_TEST_OUTPUT
@@ -57,7 +58,7 @@ try {
   // Ordinary Node does not read inside an ASAR; Electron's read-only runtime
   // inspection belongs to the exact selected installation, not the Profile.
   hostVersion = runtimeReport.stdout.trim()
-  assert.equal(hostVersion, '0.2.2-rc.5', 'This run must prove the selected current fixture, not accidentally relabel its older host')
+  assert.equal(supportedDshHostVersion(hostVersion), hostVersion, 'This run must prove the selected compatible >=0.3.0-rc.1 <0.4.0-0 DSH host')
   const git = async (...args) => {
     try { return await execute('/usr/bin/git', ['--no-pager', '-c', 'diff.external=', ...args], { cwd: projectRoot, env: envGit, shell: false, timeout: 10_000 }) }
     catch (error) { throw new Error(`Bounded fixture Git step ${args.join(' ')} failed: ${String(error.stdout || '')}\n${String(error.stderr || '')}\n${String(error.message)}`) }

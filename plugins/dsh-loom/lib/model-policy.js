@@ -1,3 +1,5 @@
+import { readHostService } from './host-compatibility.js'
+
 /** A separate model-text permission, never implicit directory read/write permission. */
 export function validTextGrant(assignment) {
   return Array.isArray(assignment.grant?.operations) && assignment.grant.operations.includes('invoke_text')
@@ -22,7 +24,7 @@ export function exactTextRoute(config, assignment) {
  * claim that whichever advertised provider is currently available is true.
  */
 export async function inspectTextRoute(ctx, route) {
-  const llm = ctx?.llm
+  const llm = readHostService(ctx, 'llm')
   for (const name of ['listProviders', 'listModels', 'resolveModelInfo', 'prepareCall']) {
     if (typeof llm?.[name] !== 'function') throw new Error(`No public Host LLM ${name} surface`) // corrected in caller
   }

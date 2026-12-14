@@ -11,6 +11,7 @@ import { installation, isolatedEnv, fixtureRoot, installBundles, redact, sleep }
 import { FixtureHost } from './runtime.mjs'
 import { startRustConcierge } from '../../scripts/fixtures/rust-server.mjs'
 import { LoomHttpClient } from '../../packages/node-client/src/http.js'
+import { supportedDshHostVersion } from '../../plugins/dsh-loom/lib/host-compatibility.js'
 
 // This driver composes existing behavior, not a second lifecycle implementation.
 // It creates Tickets ONLY from the production Vue main TicketComposer. The
@@ -28,7 +29,7 @@ assert.ok((await stat(edge)).isFile())
 const selectedRuntime = installation()
 process.env.ELECTRON_RUN_AS_NODE = '1'
 const dsh = JSON.parse(execFileSync(selectedRuntime.executable, ['-e', `console.log(require('node:fs').readFileSync(${JSON.stringify(join(selectedRuntime.install, 'package.json'))}, 'utf8'))`], { encoding: 'utf8', env: { PATH: process.env.PATH, DSH_INSTALL_DIR: selectedRuntime.install, ELECTRON_RUN_AS_NODE: '1' } }))
-assert.equal(dsh.version, '0.2.2-rc.5')
+assert.equal(supportedDshHostVersion(dsh.version), dsh.version)
 const runtime = { dsh_package: dsh.name, dsh_version: dsh.version, electron: process.versions.electron || 'not-a-process-electron-version', node: process.version,
   playwright_core: browserDependency.version, edge: await realpath(edge), rust: execFileSync('rustc', ['--version'], { encoding: 'utf8' }).trim() }
 runtime.electron = execFileSync(selectedRuntime.executable, ['-e', 'console.log(process.versions.electron)'], { encoding: 'utf8', env: { PATH: process.env.PATH, DSH_INSTALL_DIR: selectedRuntime.install, ELECTRON_RUN_AS_NODE: '1' } }).trim()
@@ -228,7 +229,7 @@ async function main() {
   const node = await waitFor(async () => (await admin.get('/api/v1/nodes')).nodes.find(row => row.status === 'online' && row.inventory?.project_roots?.[project.project.id] === join(root, 'project')), 'real Node registration')
   const binding = await admin.post('/api/v1/project-bindings', { project_id: project.project.id, node_id: node.id, worker_id: 'default', root_scope: join(root, 'project') })
   const grant = (await admin.post('/api/v1/grants', { project_id: project.project.id, project_binding_id: binding.id, node_id: node.id, worker_id: 'default', operations: ['read', 'write'] })).grant
-  pass('isolated rc.5 installation, real center/Node and explicit immutable authority', { dsh: dsh.version, profile: installed.profile, project_binding: binding.id, node_id: node.id, grant_id: grant.id, copied_lib_sources_match: true })
+  pass('isolated DSH 0.3 installation, real center/Node and explicit immutable authority', { dsh: dsh.version, profile: installed.profile, project_binding: binding.id, node_id: node.id, grant_id: grant.id, copied_lib_sources_match: true })
   context = await bounded(chromium.launchPersistentContext(join(root, 'browser-profile'), { executablePath: edge, headless: true, viewport: { width: 1280, height: 1000 },
     args: ['--no-first-run','--no-default-browser-check','--disable-background-networking','--disable-sync','--disable-component-update','--no-proxy-server'], env: { PATH: process.env.PATH, HOME: root, TMPDIR: root }, timeout: 25000 }), 'owned Edge launch', 30000)
   page = context.pages()[0]; page.setDefaultTimeout(15000); page.setDefaultNavigationTimeout(20000)
@@ -438,7 +439,7 @@ finally {
     finally { finalDatabase.close() }
   }
   const report = { schema: 'loom.composer-lifecycle.v1', overall: failed ? 'FAIL' : 'PASS', command: 'LOOM_TEST_OUTPUT=/tmp/loom-composer-lifecycle-proof.json LOOM_TEST_KEEP_EVIDENCE=true node tests/harness/composer-lifecycle.mjs',
-    real_dsh: host === null ? 'executed rc.5 fixture with bounded exits' : 'NOT SETTLED', checks, runtime, screenshots, errors, diagnostics: redact(failed?.stack || '', [...secrets, sourceMarker]).slice(-8000),
+    real_dsh: host === null ? `executed ${dsh.version} fixture with bounded exits` : 'NOT SETTLED', checks, runtime, screenshots, errors, diagnostics: redact(failed?.stack || '', [...secrets, sourceMarker]).slice(-8000),
     actual_cleanup: { browser_closed: context === null, host_closed: host === null, center_closed: server === null, owned_fixture_exits_observed: host === null && server === null && context === null, sql_final: finalFacts, output },
     not_claimed: ['general natural-language routing or automatic Grant inference', 'live model/provider quality', 'physical mobile or 396px phone lifecycle', 'second physical Host', 'generic DLP/transcript public projection', 'global exactly-once'] }
   await writeFile(output, JSON.stringify(clean(report), null, 2), { mode: 0o600 })

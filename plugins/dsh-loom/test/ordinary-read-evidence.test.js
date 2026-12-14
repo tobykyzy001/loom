@@ -93,7 +93,7 @@ async function fixture(options = {}) {
     changeSource: options.bytesChange
       ? () => writeFileSync(sourcePath, '# CHANGED\nalpha changed\nbeta changed\n') : options.changeSource,
   })
-  const adapter = new DshAdapter(host.ctx, { agentSessionId: host.session.id, hostVersion: '0.2.2-rc.5' })
+  const adapter = new DshAdapter(host.ctx, { agentSessionId: host.session.id, hostVersion: '0.3.0-rc.1' })
   const assignment = {
     id: randomUUID(), ticket_id: randomUUID(), node_id: 'ordinary-node', kind: 'read_summary',
     relative_path: 'docs/source.md', objective: 'Read docs/source.md and give a concise summary.',

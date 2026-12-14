@@ -28,6 +28,7 @@ export function connectionContribution() {
     descriptors: [
       { method: 'testConnection', result: { mode: 'strict', typeSymbol: '@loom/dsh-loom/connection#ConnectionResult', create: () => connectionResultSchema } },
       { method: 'getConnectionStatus', result: { mode: 'strict', typeSymbol: '@loom/dsh-loom/connection#ConnectionResult', create: () => connectionResultSchema } },
+      { method: 'reconnectWorker', result: { mode: 'strict', typeSymbol: '@loom/dsh-loom/connection#ConnectionResult', create: () => connectionResultSchema } },
     ].map(({ method, result }) => ({ id: `@loom/dsh-loom/connection-client#${CONNECTION_REMOTE}/${method}`,
       service: CONNECTION_REMOTE, namespace: CONNECTION_REMOTE, method,
       invocation: { kind: 'direct' }, parameters: [], result, ...(method === 'testConnection' ? { cancellation: { parameter: 'signal' } } : {}) })), 
@@ -91,11 +92,12 @@ export class ConnectionCheck {
 }
 
 export class LoomNodeConnection extends TypertRemoteService {
-  constructor(ctx, values, runnerFactory, probe, getStatus) {
+  constructor(ctx, values, runnerFactory, probe, getStatus, { onReconnect } = {}) {
     super(ctx, CONNECTION_REMOTE)
     this.values = values
     this.runnerFactory = runnerFactory || enrollmentPreflight
     this.probe = probe
+    this.onReconnect = onReconnect
     this.getConfig = () => probe?.getConfig ? probe.getConfig(settingsOf(values)) : settingsOf(values)
     this.getStatus = getStatus || (config => configuredStatus(config, this.runtimeHeartbeat))
     this.runtimeHeartbeat = null
@@ -128,6 +130,13 @@ export class LoomNodeConnection extends TypertRemoteService {
     }
   }
 
+  async reconnectWorker() {
+    const config = this.getConfig()
+    if (!workerEnabled(config)) return configuredStatus(config, null)
+    if (!this.onReconnect) return { state: 'unavailable', code: 'reconnect_unavailable' }
+    return this.onReconnect()
+  }
+
   resetWorker() {
     this.workerActive = false
     this.runtimeHeartbeat = null
@@ -140,7 +149,7 @@ export class LoomNodeConnection extends TypertRemoteService {
   }
   async getConnectionStatus() {
     const config = this.getConfig()
-    if (!config.enabled || !config.allow_workers || config.executor === 'unsupported' || !this.workerActive) {
+    if (!workerEnabled(config) || !this.workerActive) {
       this.runtimeError = null
       this.runtimeHeartbeat = null
       return configuredStatus(config, null)
@@ -151,9 +160,18 @@ export class LoomNodeConnection extends TypertRemoteService {
   recordWorker(nodeId, error) {
     if (error) {
       this.runtimeHeartbeat = null
-      this.runtimeError = typeof error === 'object' && error.state === 'failed'
-        ? { state: 'failed', stage: error.stage || 'worker', code: error.code || 'worker_start_failed', message: connectionReason(error.message || error) }
-        : { state: 'failed', stage: 'heartbeat', code: 'heartbeat_failed', message: connectionReason(error) }
+      const startup = typeof error === 'object' && error !== null && error.state === 'failed'
+      const fallbackCode = startup ? 'worker_start_failed' : 'heartbeat_failed'
+      const code = typeof error.code === 'string' && error.code.trim()
+        ? error.code.trim().replaceAll(/[^A-Za-z0-9_.:-]/g, '_').slice(0, 120)
+        : Number.isSafeInteger(error.status) ? 'http_error' : fallbackCode
+      this.runtimeError = {
+        state: 'failed',
+        stage: startup ? error.stage || 'worker' : 'heartbeat',
+        code,
+        ...(Number.isSafeInteger(error.status) ? { status: error.status } : {}),
+        message: connectionReason(error.message || error),
+      }
     } else {
       this.runtimeError = null
       this.runtimeHeartbeat = nodeId ? { state: 'heartbeat_ok', code: 'heartbeat_accepted', stage: 'heartbeat', node_id: nodeId } : null
@@ -161,9 +179,13 @@ export class LoomNodeConnection extends TypertRemoteService {
   }
 }
 
+function workerEnabled(config) {
+  return config?.enabled === true && config?.allow_workers === true && config?.executor !== 'unsupported'
+}
+
 /** State is not an HTTP test, saved secret, or claim of a future heartbeat. */
 export async function configuredStatus(config, heartbeat) {
-  if (!config?.enabled || !config?.allow_workers || config?.executor === 'unsupported') return { state: 'not_enabled', stage: 'disabled', code: 'worker_disabled' }
+  if (!workerEnabled(config)) return { state: 'not_enabled', stage: 'disabled', code: 'worker_disabled' }
   if (heartbeat) return heartbeat
   if (!isAbsolute(config.state_dir || '')) return { state: 'not_registered', stage: 'registration', code: 'identity_missing' }
   try {
@@ -177,7 +199,7 @@ export async function configuredStatus(config, heartbeat) {
 function markRemote(method) {
   Remote(method, { name: method.name, addInitializer(initializer) { initializer.call(Object.create(LoomNodeConnection.prototype)) } })
 }
-for (const method of ['testConnection', 'getConnectionStatus']) markRemote(LoomNodeConnection.prototype[method])
+for (const method of ['testConnection', 'getConnectionStatus', 'reconnectWorker']) markRemote(LoomNodeConnection.prototype[method])
 
 /** Mount the sole service under this Node context. It never exposes worker loops to the page. */
 export function installConnectionCheck(ctx, values, { preflight = enrollmentPreflight, probe, getStatus } = {}) {

@@ -11,7 +11,7 @@ import {
   captureOrdinaryCodeEvent, hasOrdinaryCodeRecord, ordinaryCodeAssignment,
   ordinaryCodeEvidence, ordinaryCodePreflight,
 } from './ordinary-code-evidence.js'
-import { inspectDshCapabilities, requireDshCapabilities, supportedDshHostVersion } from './host-compatibility.js'
+import { inspectDshCapabilities, readHostService, requireDshCapabilities, supportedDshHostVersion } from './host-compatibility.js'
 
 export { supportedDshHostVersion } from './host-compatibility.js'
 
@@ -51,7 +51,7 @@ function captureFixtureReadEvent(record, session, event, sessionRef) {
   record.read_records.push(recordOut)
 }
 
-// Ordinary public DSH shapes verified against @deepseek-ai/dsh-session 0.2.2-rc.5:
+// Ordinary public DSH shapes verified against @deepseek-ai/dsh-session 0.3.0-rc.1:
 // tool/call data carries turn/step/callId/name/raw arguments; tool/result carries
 // turn/step plus a ToolResultMessage. Only this Assignment's attached Session feeds it.
 function captureOrdinaryReadEvent(record, session, event, sessionRef) {
@@ -164,7 +164,7 @@ export class DshAdapter {
         }
       }
       // During SDK resume a session has a different identity but is the exact live Agent named by our mapping.
-      const replacement = this.ctx.agents.get(session.id)
+      const replacement = readHostService(this.ctx, 'agents')?.get?.(session.id)
       // Only the attached Agent's exact Session object can provide ordinary
       // ToolCall/ToolResult evidence. A lookup cannot create a terminal claim.
       if (tracked && tracked.agent.session !== session) return
@@ -291,7 +291,7 @@ export class DshAdapter {
     })
   }
   get available() {
-    const agents = this.ctx.agents
+    const agents = readHostService(this.ctx, 'agents')
     return Boolean(agents && typeof agents.create === 'function' && typeof agents.resume === 'function'
       && typeof agents.get === 'function' && typeof agents.list === 'function')
   }
@@ -493,12 +493,13 @@ export class DshAdapter {
       throw new Error('Scoped code fixtures require a new isolated Agent per authorized assignment; reuse/resume of code-bearing Sessions is not supported')
     }
     const selectedSession = this.agentSessionId || ownedSessionId || randomUUID()
+    const agents = readHostService(this.ctx, 'agents')
     let handle
-    if (this.ctx.agents.get(selectedSession)) {
-      handle = { agent: this.ctx.agents.get(selectedSession), owned: false }
+    if (agents.get(selectedSession)) {
+      handle = { agent: agents.get(selectedSession), owned: false }
     } else if (this.agentSessionId || ownedSessionId) {
-      if (typeof this.ctx.sessionPersistence === 'undefined') throw new Error('A persisted DSH Session is unavailable for the configured session ID')
-      handle = await this.ctx.agents.resume({ resumeSessionId: selectedSession, ...(provider || model ? { agentOptions: { ...(provider ? { provider } : {}), ...(model ? { model } : {}) } } : {}) })
+      if (typeof readHostService(this.ctx, 'sessionPersistence') === 'undefined') throw new Error('A persisted DSH Session is unavailable for the configured session ID')
+      handle = await agents.resume({ resumeSessionId: selectedSession, ...(provider || model ? { agentOptions: { ...(provider ? { provider } : {}), ...(model ? { model } : {}) } } : {}) })
     } else {
       if (!this.allowCreation) throw new Error('DSH Agent creation is disabled; explicitly configure an existing session or opt in')
       if (provenance && typeof this.delegationAgentSetup !== 'function') throw new Error('Source delegation requires a declared scoped tool installer; execution unavailable')
@@ -524,7 +525,7 @@ export class DshAdapter {
           // Abort data belongs to the actual SDK invocation, not a synthetic session event.
         }
         : undefined
-      handle = await this.ctx.agents.create({ sessionId: selectedSession, meta: {
+      handle = await agents.create({ sessionId: selectedSession, meta: {
         ...(projectRoot ? { cwd: projectRoot } : {}),
         ...(provenance ? { parentSession: provenance.parent_session.session_id, origin: 'subagent' } : {}),
       },

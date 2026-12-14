@@ -119,7 +119,7 @@ function requestApprove(decision: 'approve' | 'reject') {
 
     <section class="deliverables">
       <div class="section-heading"><h2>交付产物 <span class="count-pill">{{ ticket.artifacts?.length ?? 0 }}</span></h2><span class="tiny muted">AUTHORIZED ARTIFACTS</span></div>
-      <div v-if="ticket.artifacts?.length" class="artifact-grid"><div v-for="artifact in ticket.artifacts" :key="artifact.artifact_id" class="artifact-item"><button type="button" class="artifact-card" @click="showArtifact(artifact)"><span class="artifact-icon"><AppIcon name="document" :size="22" /></span><div><strong>{{ artifact.type ?? artifact.name ?? '任务产物' }}</strong><span>{{ formatBytes(artifact.size_bytes) }}<template v-if="artifact.media_type"> · {{ artifact.media_type }}</template></span></div><AppIcon name="arrow" :size="17" /></button><button type="button" class="button secondary artifact-download" :disabled="downloadBusy?.[`artifact-download:${artifact.artifact_id}`]" aria-label="下载原始字节" title="按当前Ticket与SHA核验原始bytes；不在页面中执行内容" @click="emit('download', artifact)">{{ downloadBusy?.[`artifact-download:${artifact.artifact_id}`] ? '正在核验原始字节…' : '下载原始字节' }}</button><p v-if="errors?.[`artifact-download:${artifact.artifact_id}`]" class="form-error artifact-download-error" role="alert">{{ errors[`artifact-download:${artifact.artifact_id}`] }}</p></div></div>
+      <div v-if="ticket.artifacts?.length" class="artifact-grid"><div v-for="artifact in ticket.artifacts" :key="artifact.artifact_id" class="artifact-item"><button type="button" class="artifact-card" @click="showArtifact(artifact)"><span class="artifact-icon"><AppIcon name="document" :size="22" /></span><div class="artifact-copy"><strong>{{ artifact.type ?? artifact.name ?? '任务产物' }}</strong><span class="artifact-facts">{{ formatBytes(artifact.size_bytes) }}<template v-if="artifact.media_type"> · {{ artifact.media_type }}</template></span></div><span class="artifact-open-label">查看<AppIcon name="arrow" :size="16" /></span></button><button type="button" class="button secondary artifact-download" :disabled="downloadBusy?.[`artifact-download:${artifact.artifact_id}`]" aria-label="下载原始字节" title="按当前Ticket与SHA核验原始bytes；不在页面中执行内容" @click="emit('download', artifact)">{{ downloadBusy?.[`artifact-download:${artifact.artifact_id}`] ? '正在核验原始字节…' : '下载原始字节' }}</button><p v-if="errors?.[`artifact-download:${artifact.artifact_id}`]" class="form-error artifact-download-error" role="alert">{{ errors[`artifact-download:${artifact.artifact_id}`] }}</p></div></div>
       <EmptyState v-else icon="document" title="没有可下载的产物" description="产物必须来自受控存储，并关联到此 Ticket。" />
       <div v-if="selected" class="artifact-viewer"><div class="artifact-viewer-top"><div><span class="eyebrow">纯文本查看器</span><h3>{{ selected.type ?? 'Artifact' }}</h3></div><button class="icon-button" aria-label="关闭产物查看" @click="selected = null"><AppIcon name="close" /></button></div><div v-if="errors?.[`artifact:${selected.artifact_id}`]" class="inline-note danger-note" role="alert">{{ errors[`artifact:${selected.artifact_id}`] }}</div><div v-else-if="artifactBusy" class="inline-note" role="status"><span class="spinner dark" />正在读取授权内容…</div><template v-else-if="artifacts[selected.artifact_id]"><div v-if="artifacts[selected.artifact_id].truncated" class="inline-note warning-note">内容已由服务端截断。显示的并非完整内容。</div><div v-if="artifacts[selected.artifact_id].encoding === 'base64'" class="inline-note">此产物以 base64 编码返回。为避免误解，原始编码按纯文本显示，不在浏览器中执行或渲染。</div><CodeArtifactView :key="selected.artifact_id" :artifact="currentArtifactContent!" :artifacts="downloadedArtifacts" :ticket="ticket" /><details class="artifact-reference" open><summary>收起原始 Artifact 引用</summary><pre class="artifact-metadata">{{ safeJson(artifacts[selected.artifact_id].metadata) }}</pre></details></template><div v-else class="inline-note">尚未读取产物正文。请重试。</div></div>
     </section>
@@ -156,23 +156,228 @@ function requestApprove(decision: 'approve' | 'reject') {
 </template>
 
 <style scoped>
+.ticket-detail { min-width: 0; color: var(--text-primary, var(--ink)); }
+.ticket-detail > * { min-width: 0; }
+.ticket-detail .eyebrow,
+.ticket-detail .tiny { color: var(--text-tertiary, var(--faint)); font-size: 12px; line-height: 1.45; }
+.detail-top {
+  min-width: 0;
+  flex-wrap: wrap;
+  gap: 9px 12px;
+  color: var(--text-secondary, var(--muted));
+  font-size: 13px;
+  line-height: 1.5;
+}
+.detail-top .mobile-back {
+  display: inline-flex;
+  align-items: center;
+  min-height: 36px;
+  margin-right: 0;
+  padding: 7px 11px;
+  border: 1px solid var(--brand-border, #c7d2fe);
+  border-radius: 8px;
+  background: var(--bg-surface, #fff);
+  color: var(--brand, var(--purple));
+  font-size: 13px;
+  font-weight: 600;
+  text-decoration: none;
+}
+.detail-top .mobile-back:hover { background: var(--brand-soft, var(--purple-soft)); border-color: var(--brand, var(--purple)); }
+.detail-top .ticket-id {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 100%;
+  padding: 5px 9px;
+  border: 1px solid #dbe3ec;
+  border-radius: 999px;
+  background: #f1f5f9;
+  color: #334155;
+  font-size: 12px;
+  line-height: 1.45;
+  overflow: visible;
+  overflow-wrap: anywhere;
+  text-overflow: clip;
+  word-break: break-word;
+}
+.detail-top > .muted { min-width: 0; margin-left: auto; color: var(--text-tertiary, var(--faint)); font-size: 12px; line-height: 1.5; overflow-wrap: anywhere; }
+.detail-title { flex-wrap: wrap; gap: 10px; margin-top: 22px; }
+.ticket-detail .status-badge {
+  padding: 3px 8px;
+  border: 1px solid var(--neutral-border, #e5e7eb);
+  border-radius: 999px;
+  background: var(--neutral-bg, #f3f4f6);
+  color: var(--neutral-fg, #374151);
+  font-size: 12px;
+  line-height: 1.45;
+}
+.ticket-detail .status-badge.active,
+.ticket-detail .status-badge.success { color: var(--success-fg, #065f46); background: var(--success-bg, #ecfdf5); border-color: var(--success-border, #a7f3d0); }
+.ticket-detail .status-badge.waiting { color: var(--warning-fg, #92400e); background: var(--warning-bg, #fffbeb); border-color: var(--warning-border, #fde68a); }
+.ticket-detail .status-badge.danger { color: var(--danger-fg, #991b1b); background: var(--danger-bg, #fef2f2); border-color: var(--danger-border, #fecaca); }
+.ticket-detail .status-badge .status-dot { background: currentColor; }
+.ticket-detail > h1 { color: var(--text-primary, var(--ink)); font-size: 26px; line-height: 1.3; letter-spacing: -.02em; font-weight: 650; }
+.detail-meta { gap: 9px 14px; color: var(--text-secondary, var(--muted)); font-size: 13px; line-height: 1.55; }
+.detail-meta > span { min-width: 0; max-width: 100%; overflow-wrap: anywhere; word-break: break-word; }
+.ticket-detail .inline-note { color: var(--text-secondary, var(--muted)); border-color: var(--border-subtle, var(--line)); background: var(--bg-subtle, #f8f9fb); font-size: 13px; overflow-wrap: anywhere; }
+.ticket-detail .warning-note { color: var(--warning-fg, #92400e); background: var(--warning-bg, #fffbeb); border-color: var(--warning-border, #fde68a); }
+.ticket-detail .danger-note { color: var(--danger-fg, #991b1b); background: var(--danger-bg, #fef2f2); border-color: var(--danger-border, #fecaca); }
+.next-action-card {
+  gap: 14px;
+  min-width: 0;
+  padding: 17px 18px;
+  border-color: var(--border-strong, #d1d5db);
+  border-radius: 10px;
+  background: var(--bg-subtle, #f8f9fb);
+  color: var(--text-secondary, var(--muted));
+}
+.next-action-card > svg,
+.next-action-card > .pulse-icon { flex-shrink: 0; }
+.next-action-card > div,
 .budget-exceeded-card > div { min-width: 0; }
+.next-action-card h3 { color: var(--text-primary, var(--ink)); font-size: 15px; line-height: 1.45; }
+.next-action-card p { color: var(--text-secondary, var(--muted)); font-size: 14px; line-height: 1.65; overflow-wrap: anywhere; }
+.next-action-card p + p { margin-top: 8px; }
+.next-action-card code { overflow-wrap: anywhere; }
+.success-action { color: var(--success-fg, #065f46); background: var(--success-bg, #ecfdf5); border-color: var(--success-border, #a7f3d0); }
+.warning-action { color: var(--warning-fg, #92400e); background: var(--warning-bg, #fffbeb); border-color: var(--warning-border, #fde68a); }
+.danger-action { color: var(--danger-fg, #991b1b); background: var(--danger-bg, #fef2f2); border-color: var(--danger-border, #fecaca); }
+.active-action { color: var(--brand, var(--purple)); background: var(--brand-soft, var(--purple-soft)); border-color: var(--brand-border, #c7d2fe); }
+.neutral-action { color: var(--neutral-fg, #374151); background: var(--neutral-bg, #f3f4f6); border-color: var(--neutral-border, #e5e7eb); }
+.approval-card {
+  min-width: 0;
+  padding: 22px;
+  border-color: var(--warning-border, #fde68a);
+  border-radius: 12px;
+  background: var(--warning-bg, #fffbeb);
+  color: var(--warning-fg, #92400e);
+}
+.approval-card h2 { color: var(--text-primary, var(--ink)); font-size: 19px; line-height: 1.4; overflow-wrap: anywhere; }
+.approval-card > p { color: var(--text-secondary, var(--muted)); font-size: 14px; line-height: 1.7; overflow-wrap: anywhere; }
+.effect-box { border-color: var(--warning-border, #fde68a); border-radius: 8px; background: rgba(255, 255, 255, .72); }
+.effect-box .eyebrow { color: var(--warning-fg, #92400e); font-size: 12px; }
+.effect-box ul { color: var(--text-secondary, var(--muted)); font-size: 13px; line-height: 1.75; overflow-wrap: anywhere; }
+.approval-card .approval-start { background: var(--brand, var(--purple)); color: var(--text-on-brand, #fff); }
+.approval-form { border-top-color: var(--warning-border, #fde68a); }
+.approval-form label { color: var(--text-primary, var(--ink)); font-size: 13px; line-height: 1.6; }
+.approval-form textarea { max-width: 100%; border-color: var(--border-strong, #d1d5db); border-radius: 8px; color: var(--text-primary, var(--ink)); font-size: 13px; }
+.detail-actions { flex-wrap: wrap; gap: 10px; }
+.detail-actions .button { min-height: 38px; font-size: 13px; }
+.detail-actions .button-row { min-width: 0; }
+.deliverables,
+.report-section,
+.technical-details { border-top-color: var(--border-subtle, var(--line)); }
+.deliverables .count-pill { border: 1px solid var(--neutral-border, #e5e7eb); color: var(--text-secondary, var(--muted)); font-size: 12px; }
+.artifact-grid { grid-template-columns: repeat(auto-fit, minmax(min(430px, 100%), 1fr)); gap: 12px; min-width: 0; }
+.artifact-item {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 0;
+  min-width: 0;
+  overflow: hidden;
+  border: 1px solid var(--border-subtle, var(--line));
+  border-radius: 12px;
+  background: var(--bg-surface, #fff);
+  box-shadow: var(--shadow-xs, 0 1px 2px rgba(17, 24, 39, .04));
+  transition: border-color .15s, box-shadow .15s;
+}
+.artifact-item:hover { border-color: var(--brand-border, #c7d2fe); box-shadow: var(--shadow-card, 0 1px 3px rgba(17, 24, 39, .06)); }
+.artifact-card {
+  gap: 10px;
+  min-width: 0;
+  min-height: 82px;
+  padding: 14px;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+}
+.artifact-card:hover { border-color: transparent; background: var(--bg-hover, #f1f3f6); }
+.artifact-card .artifact-copy { flex: 1; min-width: 0; }
+.artifact-card .artifact-icon {
+  display: grid;
+  flex: 0 0 40px;
+  width: 40px;
+  height: 40px;
+  margin: 0;
+  padding: 0;
+  place-items: center;
+  border: 1px solid var(--brand-border, #c7d2fe);
+  border-radius: 9px;
+  background: var(--brand-soft, var(--purple-soft));
+  color: var(--brand, var(--purple));
+}
+.artifact-card strong { display: block; min-width: 0; overflow: visible; color: var(--text-primary, var(--ink)); font-size: 14px; font-weight: 600; line-height: 1.45; text-overflow: clip; white-space: normal; overflow-wrap: anywhere; word-break: break-word; }
+.artifact-card .artifact-facts { display: block; min-width: 0; margin-top: 5px; color: var(--text-secondary, var(--muted)); font-size: 12px; line-height: 1.5; overflow-wrap: anywhere; word-break: break-word; }
+.artifact-card .artifact-open-label { display: inline-flex; align-items: center; align-self: center; flex: 0 0 auto; gap: 3px; margin: 0 0 0 auto; color: var(--brand, var(--purple)); font-size: 13px; font-weight: 600; line-height: 1.5; }
+.artifact-download {
+  width: auto;
+  min-width: 116px;
+  max-width: 170px;
+  min-height: 100%;
+  padding: 12px;
+  border: 0;
+  border-left: 1px solid var(--border-subtle, var(--line));
+  border-radius: 0;
+  background: var(--bg-subtle, #f8f9fb);
+  color: var(--text-secondary, var(--muted));
+  font-size: 12px;
+  line-height: 1.5;
+  white-space: normal;
+}
+.artifact-item .artifact-download:hover:not(:disabled) { border: 0; border-left: 1px solid var(--brand-border, #c7d2fe); background: var(--brand-soft, var(--purple-soft)); color: var(--brand, var(--purple)); }
+.artifact-download-error { grid-column: 1 / -1; min-width: 0; margin: 0; padding: 9px 12px; border-top: 1px solid var(--danger-border, #fecaca); background: var(--danger-bg, #fef2f2); font-size: 13px; line-height: 1.6; overflow-wrap: anywhere; }
+.artifact-viewer { min-width: 0; max-width: 100%; padding: 18px; border-color: var(--border-subtle, var(--line)); border-radius: 12px; background: var(--bg-surface, #fff); }
+.artifact-viewer h3 { color: var(--text-primary, var(--ink)); font-size: 15px; }
+.artifact-reference { min-width: 0; margin-top: 16px; }
+.artifact-reference summary,
+.report-card summary,
+.technical-details summary { color: var(--text-secondary, var(--muted)); font-size: 13px; line-height: 1.5; }
+.artifact-metadata,
+.report-card pre,
+.technical-details pre { min-width: 0; max-width: 100%; border: 1px solid #e2e8f0; border-radius: 8px; background: #f8fafc; color: #334155; font-size: 12px; line-height: 1.65; overflow-wrap: anywhere; }
+.artifact-metadata { padding: 14px; border-top-style: solid; }
+.report-card { min-width: 0; border-color: var(--border-subtle, var(--line)); border-radius: 10px; background: var(--bg-surface, #fff); }
+.report-heading { color: var(--text-tertiary, var(--faint)); font-size: 12px; line-height: 1.5; }
+.report-card > p { color: var(--text-secondary, var(--muted)); font-size: 14px; line-height: 1.65; }
 .budget-extension-start { margin-top: 14px; }
-.budget-extension-form { border: 1px solid #e5d7bd; border-radius: 10px; background: #fffaf2; padding: 18px; margin-top: 20px; }
-.budget-extension-form h2 { font-size: 16px; margin-top: 6px; }
-.budget-extension-form > p { font-size: 11px; color: var(--muted); margin-top: 9px; }
+.budget-extension-form { min-width: 0; border: 1px solid var(--warning-border, #fde68a); border-radius: 12px; background: var(--warning-bg, #fffbeb); padding: 18px; margin-top: 20px; }
+.budget-extension-form h2 { color: var(--text-primary, var(--ink)); font-size: 16px; line-height: 1.4; margin-top: 6px; }
+.budget-extension-form > p { color: var(--text-secondary, var(--muted)); font-size: 14px; line-height: 1.65; margin-top: 9px; overflow-wrap: anywhere; }
 .budget-extension-form .button-row { justify-content: flex-end; margin-top: 15px; }
 .observation-facts { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px 20px; margin: 18px 0 0; }
-.observation-facts > div, .observed-artifact > div { display: grid; grid-template-columns: 92px minmax(0, 1fr); gap: 10px; font-size: 11px; line-height: 1.8; }
-.observation-facts dt, .observed-artifact dt { color: var(--muted); }
-.observation-facts dd, .observed-artifact dd { margin: 0; }
-.uuid-value { display: inline-block; overflow-wrap: anywhere; word-break: break-all; }
-.observed-artifact { border-top: 1px solid var(--line); margin-top: 18px; padding-top: 17px; font-size: 11px; }
-.observed-artifact p { margin-top: 8px; overflow-wrap: anywhere; }
-.observed-artifact .button { margin-top: 15px; }
-.observation-warning { padding: 10px; border-radius: 7px; margin-top: 18px; font-size: 11px; }
+.observation-facts > div,
+.observed-artifact > div { display: grid; grid-template-columns: 92px minmax(0, 1fr); gap: 10px; min-width: 0; font-size: 13px; line-height: 1.65; }
+.observation-facts dt,
+.observed-artifact dt { color: var(--text-secondary, var(--muted)); }
+.observation-facts dd,
+.observed-artifact dd { min-width: 0; margin: 0; color: var(--text-secondary, var(--muted)); overflow-wrap: anywhere; }
+.uuid-value { display: inline-block; max-width: 100%; color: var(--text-secondary, var(--muted)); overflow-wrap: anywhere; word-break: break-all; }
+.observed-artifact { border-top-color: var(--border-subtle, var(--line)); margin-top: 18px; padding-top: 17px; color: var(--text-secondary, var(--muted)); font-size: 13px; }
+.observed-artifact p { margin-top: 8px; color: var(--text-secondary, var(--muted)); overflow-wrap: anywhere; }
+.observed-artifact .button { margin-top: 15px; font-size: 13px; }
+.observation-warning { padding: 10px 12px; border-radius: 8px; margin-top: 18px; font-size: 13px; }
+@media (max-width: 680px) {
+  .detail-top { row-gap: 9px; }
+  .detail-top > .muted { margin-left: 0; font-size: 12px; }
+  .ticket-detail > h1 { font-size: 24px; }
+  .detail-actions { align-items: stretch; }
+  .next-action-card { padding: 16px; }
+  .next-action-card h3 { font-size: 15px; }
+  .next-action-card p { font-size: 14px; }
+  .approval-card { padding: 18px; }
+  .artifact-grid { grid-template-columns: minmax(0, 1fr); }
+  .artifact-viewer { padding: 14px; }
+}
+@media (max-width: 560px) {
+  .artifact-item { grid-template-columns: minmax(0, 1fr); }
+  .artifact-card { padding: 12px; }
+  .artifact-download,
+  .artifact-item .artifact-download:hover:not(:disabled) { width: 100%; max-width: none; min-height: 40px; border: 0; border-top: 1px solid var(--border-subtle, var(--line)); }
+  .approval-form .button-row,
+  .budget-extension-form .button-row { justify-content: flex-start; }
+}
 @media (max-width: 520px) {
-  .observation-facts { grid-template-columns: 1fr; gap: 11px; }
-  .observation-facts > div, .observed-artifact > div { grid-template-columns: 76px minmax(0, 1fr); gap: 9px; font-size: 10px; }
+  .observation-facts { grid-template-columns: minmax(0, 1fr); gap: 12px; }
+  .observation-facts > div,
+  .observed-artifact > div { grid-template-columns: 78px minmax(0, 1fr); gap: 9px; font-size: 13px; }
 }
 </style>

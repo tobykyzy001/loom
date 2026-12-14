@@ -80,10 +80,10 @@ function badge(status: string) { return status === 'verified' ? 'success' : stat
             <dl class="skill-evidence">
               <div><dt>原任务</dt><dd><button class="ticket-link" @click="emit('ticket', entry.replay.source_ticket_id)">{{ entry.replay.source_ticket_id }}</button></dd></div>
               <div><dt>回放任务</dt><dd><button class="ticket-link" @click="emit('ticket', entry.replay.replay_ticket_id)">{{ entry.replay.replay_ticket_id }}</button></dd></div>
-              <div><dt>原始 Artifact</dt><dd class="uuid">{{ entry.replay.source_artifact_id }}</dd></div>
-              <div><dt>回放 Artifact</dt><dd v-if="entry.replay.replay_artifact_id" class="uuid">{{ entry.replay.replay_artifact_id }}</dd><dd v-else>尚未产出</dd></div>
-              <div><dt>预期 SHA-256</dt><dd class="uuid">{{ entry.replay.expected_sha256 }}</dd></div>
-              <div><dt>Grant 记录</dt><dd class="uuid">{{ entry.replay.grant_id || '未提供' }}</dd></div>
+              <div><dt>原始 Artifact</dt><dd class="uuid mono-pill">{{ entry.replay.source_artifact_id }}</dd></div>
+              <div><dt>回放 Artifact</dt><dd v-if="entry.replay.replay_artifact_id" class="uuid mono-pill">{{ entry.replay.replay_artifact_id }}</dd><dd v-else>尚未产出</dd></div>
+              <div><dt>预期 SHA-256</dt><dd class="uuid mono-pill">{{ entry.replay.expected_sha256 }}</dd></div>
+              <div><dt>Grant 记录</dt><dd class="uuid mono-pill">{{ entry.replay.grant_id || '未提供' }}</dd></div>
             </dl>
             <p class="muted small">采样 {{ entry.replay.sample?.path ?? '不可用' }} · 行数 {{ entry.replay.sample?.line_count ?? '未知' }}</p>
             <p v-if="entry.replay.grant_revocation_denied_at" class="inline-note warning-note">原 Grant 已撤销，不能用于首次审核；历史可回看。历史任务证据没有被隐藏或删除。</p>
@@ -102,7 +102,7 @@ function badge(status: string) { return status === 'verified' ? 'success' : stat
           <p class="muted small">{{ projectName(entry.candidate.scope) }} · <code>{{ entry.candidate.id }}</code></p>
           <template v-if="entry.saved && entry.proof">
             <p class="saved-description">已保存原 read_summary 的只读证据。不是可执行 Skill，不是新授权、provider 或工具；原 Grant 撤销后历史仍可查看。</p>
-            <dl class="skill-evidence"><div><dt>原始 Ticket</dt><dd><button class="ticket-link" @click="emit('ticket', entry.proof.source_ticket_id)">{{ entry.proof.source_ticket_id }}</button></dd></div><div><dt>回放 Ticket</dt><dd><button class="ticket-link" @click="emit('ticket', entry.proof.replay_ticket_id)">{{ entry.proof.replay_ticket_id }}</button></dd></div><div><dt>原始 Artifact</dt><dd class="uuid">{{ entry.proof.source_artifact_id }}</dd></div><div><dt>回放 Artifact</dt><dd class="uuid">{{ entry.proof.replay_artifact_id }}</dd></div><div><dt>记录 SHA-256</dt><dd class="uuid">{{ entry.replay?.expected_sha256 || '回放数据缺失，请保留记录并核对' }}</dd></div><div><dt>proof SHA-256</dt><dd class="uuid">{{ entry.proof.sha256 }}</dd></div><div><dt>关联 Grant</dt><dd class="uuid">{{ entry.proof.grant_id }}</dd></div></dl>
+            <dl class="skill-evidence"><div><dt>原始 Ticket</dt><dd><button class="ticket-link" @click="emit('ticket', entry.proof.source_ticket_id)">{{ entry.proof.source_ticket_id }}</button></dd></div><div><dt>回放 Ticket</dt><dd><button class="ticket-link" @click="emit('ticket', entry.proof.replay_ticket_id)">{{ entry.proof.replay_ticket_id }}</button></dd></div><div><dt>原始 Artifact</dt><dd class="uuid mono-pill">{{ entry.proof.source_artifact_id }}</dd></div><div><dt>回放 Artifact</dt><dd class="uuid mono-pill">{{ entry.proof.replay_artifact_id }}</dd></div><div><dt>记录 SHA-256</dt><dd class="uuid mono-pill">{{ entry.replay?.expected_sha256 || '回放数据缺失，请保留记录并核对' }}</dd></div><div><dt>proof SHA-256</dt><dd class="uuid mono-pill">{{ entry.proof.sha256 }}</dd></div><div><dt>关联 Grant</dt><dd class="uuid mono-pill">{{ entry.proof.grant_id }}</dd></div></dl>
             <button class="button secondary skill-action" :disabled="busy" @click="emit('review', entry.candidate, 'undo')">撤销这次已保存审阅</button>
           </template>
           <div v-else class="inline-note warning-note"><AppIcon name="warning" :size="16" />历史 proof 不可用或引用不一致，不能宣布此 Skill 已验证，也不能运行。</div>
@@ -113,41 +113,84 @@ function badge(status: string) { return status === 'verified' ? 'success' : stat
 </template>
 
 <style scoped>
-.skill-policy { display: flex; gap: 14px; align-items: center; padding: 14px 18px; background: #fff; border: 1px solid var(--line); border-radius: 11px; color: #686579; }
-.skill-policy p { flex: 1; font-size: 11px; line-height: 1.75; overflow-wrap: anywhere; }
+.skills-view,
+.skill-policy,
+.skill-section,
+.skill-card,
+.skill-card-heading,
+.skill-evidence,
+.skill-evidence > div,
+.saved-skills {
+  min-width: 0;
+}
+.page-title { margin: 4px 0 24px; }
+.page-title .eyebrow { color: var(--text-tertiary, var(--faint)); font-size: 11px; letter-spacing: .1em; }
+.page-title h1 { margin-top: 8px; color: var(--text-primary, var(--ink)); font-size: 26px; font-weight: 650; line-height: 1.3; letter-spacing: -.02em; }
+.page-title p { margin-top: 8px; color: var(--text-secondary, var(--muted)); font-size: 14px; line-height: 1.6; }
+.skill-policy { display: flex; gap: 14px; align-items: center; padding: 14px 16px; color: var(--brand, var(--purple)); background: var(--brand-soft, var(--purple-soft)); border: 1px solid var(--brand-border, var(--line)); border-radius: var(--radius-lg, 12px); }
+.skill-policy p { flex: 1; min-width: 0; color: var(--text-secondary, var(--muted)); font-size: 13px; line-height: 1.6; overflow-wrap: anywhere; }
 .skill-policy > svg { flex-shrink: 0; }
-.refresh-skills { flex-shrink: 0; }
-.skill-section { margin-top: 29px; }
-.skill-card { padding: 22px; margin-top: 15px; }
-.skill-card-heading { display: flex; gap: 15px; justify-content: space-between; align-items: flex-start; }
-.skill-card h3 { font-size: 15px; line-height: 1.65; font-weight: 600; overflow-wrap: anywhere; word-break: break-word; }
-.skill-scope { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; margin-top: 11px; overflow-wrap: anywhere; }
-.skill-source-field { display: grid; grid-template-columns: 175px minmax(0, 1fr); align-items: center; gap: 12px; margin-top: 18px; }
-.skill-source-field label { color: #777080; font-size: 11px; }
-.skill-source-field select { font-family: var(--mono); font-size: 10px; border: 1px solid #dfdce5; border-radius: 6px; background: #fff; padding: 9px; min-width: 0; color: #4f465c; }
-.replay-associated { display: flex; gap: 10px; align-items: center; justify-content: space-between; margin-top: 20px; flex-wrap: wrap; }
-.replay-reason { font-size: 11px; color: #6e6978; margin-top: 10px; overflow-wrap: anywhere; }
-.skill-evidence { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 15px; margin-top: 18px; padding-top: 17px; border-top: 1px solid #efedf2; }
-.skill-evidence > div { display: grid; gap: 5px; font-size: 10px; align-items: start; }
-.skill-evidence dt { color: #7a7384; }
-.skill-evidence dd { margin: 0; min-width: 0; font-size: 10px; line-height: 1.9; }
-.uuid { font-family: var(--mono); overflow-wrap: anywhere; word-break: break-all; }
-.ticket-link { display: block; color: var(--purple); font-size: 10px; font-family: var(--mono); padding: 2px 0; overflow-wrap: anywhere; word-break: break-all; }
-.skill-action, .source-note { margin-top: 14px; }
-.action-footnote { margin-top: 10px; font-size: 9px; line-height: 1.9; }
-.source-note { color: #77727d; font-size: 10px; overflow-wrap: anywhere; }
-.skill-review-actions { display: flex; gap: 10px; margin-top: 21px; }
-.saved-proof { border-color: #e2e0eb; }
-.saved-description { color: #786c85; font-size: 11px; line-height: 1.8; margin-top: 15px; }
+.refresh-skills { flex-shrink: 0; font-size: 13px; }
+.skill-section { margin-top: 24px; }
+.section-heading h2 { color: var(--text-primary, var(--ink)); font-size: 16px; }
+.section-heading .tiny { color: var(--text-tertiary, var(--faint)); font-size: 12px; }
+.count-pill { font-size: 12px; }
+.skill-card { padding: 20px; margin-top: 12px; border-color: var(--border-subtle, var(--line)); border-radius: var(--radius-lg, 12px); box-shadow: var(--shadow-xs, 0 1px 2px rgba(17, 24, 39, .04)); }
+.skill-card-heading { display: flex; gap: 14px; justify-content: space-between; align-items: flex-start; }
+.skill-card h3 { color: var(--text-primary, var(--ink)); font-size: 15px; line-height: 1.5; font-weight: 600; overflow-wrap: anywhere; word-break: break-word; }
+.skill-card .status-badge { flex-shrink: 0; font-size: 12px; line-height: 1.45; }
+.skill-scope { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; margin-top: 10px; color: var(--text-tertiary, var(--faint)); font-size: 12px; line-height: 1.5; overflow-wrap: anywhere; }
+.skill-scope code,
+.saved-proof > .small code {
+  max-width: 100%;
+  padding: 2px 6px;
+  color: var(--text-secondary, var(--muted));
+  background: var(--bg-subtle, #f8f9fb);
+  border: 1px solid var(--border-subtle, var(--line));
+  border-radius: 4px;
+  font-size: 12px;
+  overflow-wrap: anywhere;
+  word-break: break-all;
+}
+.skill-source-field { display: grid; grid-template-columns: 175px minmax(0, 1fr); align-items: center; gap: 12px; margin-top: 16px; }
+.skill-source-field label { color: var(--text-secondary, var(--muted)); font-size: 13px; }
+.skill-source-field select { min-width: 0; padding: 10px; color: var(--text-primary, var(--ink)); background: var(--bg-surface, var(--card)); border: 1px solid var(--border-strong, #d1d5db); border-radius: var(--radius-md, 8px); font-family: var(--font-mono, var(--mono)); font-size: 12px; }
+.replay-associated { display: flex; gap: 10px; align-items: center; justify-content: space-between; margin-top: 18px; flex-wrap: wrap; }
+.replay-reason { margin-top: 10px; color: var(--text-secondary, var(--muted)); font-size: 13px; line-height: 1.55; overflow-wrap: anywhere; }
+.skill-card > .small { color: var(--text-tertiary, var(--faint)); font-size: 12px; line-height: 1.5; overflow-wrap: anywhere; }
+.skill-evidence { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px 16px; margin-top: 16px; padding-top: 16px; border-top: 1px solid var(--border-subtle, var(--line)); }
+.skill-evidence > div { display: grid; gap: 6px; align-items: start; font-size: 12px; }
+.skill-evidence dt { color: var(--text-tertiary, var(--faint)); font-size: 12px; font-weight: 500; }
+.skill-evidence dd { width: fit-content; max-width: 100%; margin: 0; min-width: 0; color: var(--text-secondary, var(--muted)); font-size: 12px; line-height: 1.55; overflow-wrap: anywhere; }
+.mono-pill {
+  padding: 2px 6px;
+  color: var(--text-secondary, var(--muted));
+  background: var(--bg-subtle, #f8f9fb);
+  border: 1px solid var(--border-subtle, var(--line));
+  border-radius: 4px;
+  font-family: var(--font-mono, var(--mono));
+  overflow-wrap: anywhere;
+  word-break: break-all;
+}
+.ticket-link { display: block; max-width: 100%; padding: 2px 0; color: var(--brand, var(--purple)); font-family: var(--font-mono, var(--mono)); font-size: 12px; line-height: 1.5; text-align: left; overflow-wrap: anywhere; word-break: break-all; }
+.skill-action,
+.source-note { margin-top: 14px; }
+.skill-action { font-size: 13px; }
+.action-footnote { margin-top: 10px; color: var(--text-tertiary, var(--faint)); font-size: 12px; line-height: 1.55; }
+.source-note { color: var(--text-secondary, var(--muted)); font-size: 12px; line-height: 1.5; overflow-wrap: anywhere; }
+.skill-review-actions { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 18px; }
+.skill-review-actions .button { font-size: 13px; }
+.saved-proof { border-color: var(--border-subtle, var(--line)); }
+.saved-proof > .small { display: block; margin-top: 10px; overflow-wrap: anywhere; }
+.saved-description { margin-top: 14px; color: var(--text-secondary, var(--muted)); font-size: 13px; line-height: 1.6; }
+.inline-note { color: var(--text-secondary, var(--muted)); font-size: 12px; }
 @media (max-width: 520px) {
-  .skill-policy { align-items: flex-start; flex-wrap: wrap; padding: 13px; }
-  .skill-policy p { font-size: 10px; }
+  .skill-policy { align-items: flex-start; flex-wrap: wrap; padding: 14px; }
   .skill-policy .refresh-skills { margin-left: auto; }
-  .skill-card { padding: 17px; }
+  .skill-card { padding: 16px; }
   .skill-card-heading { flex-direction: column; gap: 10px; }
-  .skill-source-field { grid-template-columns: 1fr; gap: 7px; }
-  .skill-evidence { grid-template-columns: 1fr; gap: 14px; }
-  .skill-evidence dd, .uuid, .ticket-link { font-size: 10px; }
-  .skill-review-actions { flex-wrap: wrap; }
+  .skill-source-field { grid-template-columns: minmax(0, 1fr); gap: 7px; }
+  .skill-evidence { grid-template-columns: minmax(0, 1fr); gap: 14px; }
+  .skill-review-actions .button { flex: 1 1 auto; }
 }
 </style>

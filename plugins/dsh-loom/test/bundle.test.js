@@ -10,9 +10,16 @@ test('Host-only bundle has matching metadata, manifest exports and safe defaults
   assert.equal(manifest.exports['.'], './index.js'); assert.equal(manifest.exports['./locale/*.json'], './locale/*.json')
   assert.equal(manifest.exports['./icon'], './icon.svg')
   assert.deepEqual(Object.keys(manifest.dependencies), ['@deepseek-ai/cosmokit', '@deepseek-ai/schemastery', 'zod'])
-  assert.equal(manifest.engines.dsh, '>=0.2.2-rc.3 <0.3.0-0')
+  assert.equal(manifest.engines.node, '^24.22.3 || >=26.13.1')
+  assert.equal(manifest.engines.dsh, '>=0.3.0-rc.1 <0.4.0-0')
+  assert.equal(manifest.dependencies['@deepseek-ai/cosmokit'], '1.10.0')
+  assert.equal(manifest.dependencies['@deepseek-ai/schemastery'], '3.20.0')
+  assert.equal(manifest.peerDependencies['@deepseek-ai/dsh'], manifest.engines.dsh)
   assert.equal(manifest.peerDependencies['@deepseek-ai/dsh-home-paths'], manifest.engines.dsh)
   assert.equal(manifest.peerDependencies['@deepseek-ai/dsh-typert-protocol'], manifest.engines.dsh)
+  for (const name of ['@deepseek-ai/dsh', '@deepseek-ai/dsh-home-paths', '@deepseek-ai/dsh-typert-protocol']) {
+    assert.deepEqual(manifest.peerDependenciesMeta[name], { optional: true })
+  }
   assert.equal(manifest.exports['./client'], './client.js')
   assert.equal(manifest.exports['./configuration'], './configuration.js')
   assert.equal(manifest.dsh.client.platform, 'web')

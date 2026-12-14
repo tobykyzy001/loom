@@ -10,11 +10,11 @@ async function temporary(callback) {
   try { return await callback(root) } finally { await rm(root, { recursive: true, force: true }) }
 }
 
-test('only the two non-secret methods are exported with cancellation metadata', () => {
+test('only the three non-secret connection methods are exported with test cancellation metadata', () => {
   assert.deepEqual(Object.getOwnPropertyDescriptor(LoomNodeConnection.prototype,
-    '@deepseek-ai/dsh-typert-protocol/remote-methods').value.methods.map(value => value.method), ['testConnection', 'getConnectionStatus'])
+    '@deepseek-ai/dsh-typert-protocol/remote-methods').value.methods.map(value => value.method), ['testConnection', 'getConnectionStatus', 'reconnectWorker'])
   const descriptors = connectionContribution().descriptors
-  assert.deepEqual(descriptors.map(value => value.method), ['testConnection', 'getConnectionStatus'])
+  assert.deepEqual(descriptors.map(value => value.method), ['testConnection', 'getConnectionStatus', 'reconnectWorker'])
   assert.deepEqual(descriptors[0].cancellation, { parameter: 'signal' })
   assert.ok(descriptors.every(value => !JSON.stringify(value).includes('enrollment_code')))
   for (const result of [{ state: 'not_enabled', code: 'worker_disabled' },

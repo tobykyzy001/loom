@@ -66,20 +66,24 @@
           )
         );
       }
-      function ConnectionStatus({ result, testing, t }) {
+      function ConnectionStatus({ result, testing, reconnecting, canReconnect, connectionAvailable, dirty, onReconnect, t }) {
         const value = result || { state: "checking", code: "checking_status" };
         const success = value.state === "heartbeat_ok";
         const failure = ["failed", "not_enabled", "not_registered", "enrollment_required", "invalid_url", "invalid_state_dir", "busy", "cancelled", "configuration_changed", "unavailable"].includes(value.state);
         const tone = success ? "success" : failure ? "failure" : "neutral";
         const title = success ? t("statusConnected") : failure ? value.state === "not_enabled" || value.state === "not_registered" ? t("statusDisconnected") : t("statusFailed") : value.state === "identity_saved" ? t("statusWaiting") : t("statusChecking");
-        const known = ["heartbeat_ok", "registered", "identity_saved", "not_enabled", "not_registered", "checking", "starting", "busy", "cancelled", "enrollment_required", "invalid_url", "invalid_state_dir", "unavailable", "configuration_changed"].includes(value.state);
+        const known = ["heartbeat_ok", "registered", "identity_saved", "not_enabled", "not_registered", "failed", "checking", "starting", "busy", "cancelled", "enrollment_required", "invalid_url", "invalid_state_dir", "unavailable", "configuration_changed"].includes(value.state);
         const raw = String(value.message || "").slice(0, 280);
         return h("section", { className: `loom-status is-${tone}`, "data-loom-connection-state": value.state, role: failure ? "alert" : "status", "aria-live": "polite", "aria-atomic": "true" },
-          h("div", { className: "loom-status-heading" }, h("span", { className: "loom-status-dot", "aria-hidden": "true" }), h("strong", null, title), testing ? h("span", { className: "loom-status-detail" }, t("testing")) : null),
+          h("div", { className: "loom-status-heading" }, h("span", { className: "loom-status-dot", "aria-hidden": "true" }), h("strong", null, title), testing ? h("span", { className: "loom-status-detail" }, t("testing")) : null, reconnecting ? h("span", { className: "loom-status-detail" }, t("reconnecting")) : null),
           h("p", { className: "loom-status-detail" }, known ? t(`state_${value.state}`) : t("testFailure")),
           value.code && value.state !== "heartbeat_ok" && !["checking", "starting"].includes(value.state) ? h("p", { className: "loom-status-detail" }, `${t("failureCode")}: ${value.code}${value.status ? ` (HTTP ${value.status})` : ""}`) : null,
           raw && raw !== value.code ? h("p", { className: "loom-status-detail" }, raw) : null,
-          value.node_id ? h("p", { className: "loom-status-detail" }, `${t("nodeId")}: ${value.node_id}`) : null);
+          value.node_id ? h("p", { className: "loom-status-detail" }, `${t("nodeId")}: ${value.node_id}`) : null,
+          canReconnect ? h("div", { className: "loom-actions" },
+            h("button", { type: "button", className: "loom-button", "data-loom-action": "reconnect", disabled: !connectionAvailable || reconnecting || Boolean(dirty), onClick: onReconnect }, reconnecting ? t("reconnecting") : t("reconnect")),
+            dirty === true ? h("p", { role: "status" }, t("saveBeforeReconnect")) : null,
+            !connectionAvailable ? h("p", { role: "status" }, t("reconnectUnavailable")) : null) : null);
       }
       function NodeForm({ controller, defaults, t, connection }) {
         const [dirty, setDirty] = React.useState(false);
@@ -89,8 +93,10 @@
         const [testing, setTesting] = React.useState(false);
         const [statusResult, setStatusResult] = React.useState(null);
         const [testResult, setTestResult] = React.useState(null);
+        const [reconnecting, setReconnecting] = React.useState(false);
         const requests = React.useRef();
         const busySequence = React.useRef(0);
+        const reconnectSequence = React.useRef(0);
         const mounted = React.useRef(true);
         const active = () => !mounted.current;
         React.useEffect(() => {
@@ -112,6 +118,21 @@
             console.error("[loom-config] status failed", error);
             setStatusResult(remoteFailure(error));
           }, active);
+        };
+        const reconnectWorker = async () => {
+          if (!mounted.current || reconnecting || !connection?.reconnectWorker || dirty) return;
+          const ticket = ++reconnectSequence.current;
+          setReconnecting(true);
+          setStatusResult({ state: "starting", code: "worker_starting" });
+          try {
+            await requests.current.reconnect(connection, value => setStatusResult(unpack(value)), error => {
+              console.error("[loom-config] reconnect failed", error);
+              setStatusResult(remoteFailure(error));
+            }, active);
+            if (mounted.current && reconnectSequence.current === ticket) await refreshStatus();
+          } finally {
+            if (mounted.current && reconnectSequence.current === ticket) setReconnecting(false);
+          }
         };
         const testConnection = async () => {
           if (!mounted.current || testing) return;
@@ -145,7 +166,7 @@
           if (!draft || dirty) return;
           void refreshStatus();
           const timer = setInterval(async () => {
-            if (requests.current.request.current) return;
+            if (requests.current.request.current || requests.current.reconnectRequest.current) return;
             await refreshStatus();
           }, 5000);
           return () => { clearInterval(timer); };
@@ -201,7 +222,16 @@
           "form",
           { className: "loom-form", "data-loom-config": LOOM_ENTRY_ID, onSubmit: save },
           h("style", null, styleText),
-          h(ConnectionStatus, { result: statusResult, testing, t }),
+          h(ConnectionStatus, {
+            result: statusResult,
+            testing,
+            reconnecting,
+            canReconnect: state.value.enabled && state.value.allow_workers && state.value.executor !== "unsupported",
+            connectionAvailable: Boolean(connection?.reconnectWorker),
+            dirty,
+            onReconnect: reconnectWorker,
+            t,
+          }),
           h("div", { className: "loom-intro" }, h("h3", null, t("title")), h("p", null, t("intro"))),
           h(
             "section",
@@ -275,23 +305,30 @@
         inject: ["slots", "locale", "configForms", "remote"],
         async apply(ctx) {
           ctx.effect(() => ctx.locale.register("loomDshNode", dictionaries), "loom-config-locale");
-          let connection;
+          const schema = z.object({ state: z.string().min(1), code: z.string().min(1), stage: z.string().optional(), status: z.number().optional(), message: z.string().optional(), node_id: z.string().optional(), installation_id: z.string().optional(), expires_at: z.string().optional() });
+          const descriptors = ["testConnection", "getConnectionStatus", "reconnectWorker"].map((method) => ({ id: `@loom/dsh-loom/connection-client#loomNodeConnection/${method}`, service: "loomNodeConnection", namespace: "loomNodeConnection", method, invocation: { kind: "direct" }, parameters: [], result: { mode: "strict", typeSymbol: "@loom/dsh-loom/connection#ConnectionResult", create: () => schema }, ...(method === "testConnection" ? { cancellation: { parameter: "signal" } } : {}) }));
+          let unmount;
           try {
-            const schema = z.object({ state: z.string().min(1), code: z.string().min(1), stage: z.string().optional(), status: z.number().optional(), message: z.string().optional(), node_id: z.string().optional(), installation_id: z.string().optional(), expires_at: z.string().optional() });
-            const descriptors = ["testConnection", "getConnectionStatus"].map((method) => ({ id: `@loom/dsh-loom/connection-client#loomNodeConnection/${method}`, service: "loomNodeConnection", namespace: "loomNodeConnection", method, invocation: { kind: "direct" }, parameters: [], result: { mode: "strict", typeSymbol: "@loom/dsh-loom/connection#ConnectionResult", create: () => schema }, ...(method === "testConnection" ? { cancellation: { parameter: "signal" } } : {}) }));
-            await ctx.effect(() => ctx.remote.$mount({ package: "@loom/dsh-loom/connection-client", descriptors }), "loom-connection-test-mount");
-            connection = ctx.remote.loomNodeConnection;
+            unmount = await ctx.remote.$mount({ package: "@loom/dsh-loom/connection-client", descriptors });
           } catch (error) { console.error("[loom-config] connection check service unavailable", error); }
-          const t = ctx.locale.bind("loomDshNode");
-
-          ctx.effect(() => ctx.slots.inject("plugins.bundle.config", () => {
-            const registration = ctx.slots.register({
-              name: "plugins.bundle.config",
-              key: "@loom/dsh-loom",
-              locale: "loomDshNode"
-            }, (props) => h(RegisteredForm, { configForms: ctx.configForms, t, connection, ...props }));
-            return registration;
-          }), "loom-config-ui");
+          const register = (scope, connection) => {
+            const t = scope.locale.bind("loomDshNode");
+            scope.effect(() => scope.slots.inject("plugins.bundle.config", () => {
+              const registration = scope.slots.register({
+                name: "plugins.bundle.config",
+                key: "@loom/dsh-loom",
+                locale: "loomDshNode"
+              }, (props) => h(RegisteredForm, { configForms: scope.configForms, t, connection, ...props }));
+              return registration;
+            }), "loom-config-ui");
+          };
+          const ui = unmount
+            ? ctx.inject(["remote.loomNodeConnection", "slots", "locale", "configForms"], scope => register(scope, scope.remote.loomNodeConnection))
+            : ctx.inject(["slots", "locale", "configForms"], scope => register(scope, undefined));
+          return async () => {
+            await ui.dispose();
+            await unmount?.();
+          };
         }
       };
     }

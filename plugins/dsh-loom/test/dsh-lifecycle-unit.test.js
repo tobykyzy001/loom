@@ -63,12 +63,12 @@ test('real Coordinator config exposes typed capabilities and isolated root decla
 test('selected compatible DSH host version follows Session evidence with semantic version bounds', () => {
   const session = { id: 'actual-selected-session', seq: 10 }
   const ctx = { on: () => {} }
-  assert.equal(new DshAdapter(ctx, { hostVersion: '0.2.2-rc.5' }).sessionRef(session).host_api, '0.2.2-rc.5')
-  assert.equal(new DshAdapter(ctx).sessionRef(session).host_api, '0.2.2-rc.3')
-  for (const candidate of ['0.2.2-rc.4', '0.2.2-rc.10', '0.2.2', '0.2.3', '0.2.3-alpha.1']) {
+  assert.equal(new DshAdapter(ctx, { hostVersion: '0.3.0-rc.2' }).sessionRef(session).host_api, '0.3.0-rc.2')
+  assert.equal(new DshAdapter(ctx).sessionRef(session).host_api, '0.3.0-rc.1')
+  for (const candidate of ['0.3.0-rc.2', '0.3.0-rc.10', '0.3.0', '0.3.1', '0.3.1-alpha.1']) {
     assert.equal(supportedDshHostVersion(candidate), candidate)
   }
-  for (const candidate of ['0.2.2-rc.2', '0.3.0-alpha.1', '0.3.0', 'https://private.invalid', '', null, {}]) {
+  for (const candidate of ['0.2.2-rc.5', '0.2.3', '0.3.0-alpha.1', '0.3.0-rc.0', '0.4.0-alpha.1', '0.4.0', 'https://private.invalid', '', null, {}]) {
     assert.throws(() => new DshAdapter(ctx, { hostVersion: candidate }), /Unsupported DSH host version/)
   }
 })

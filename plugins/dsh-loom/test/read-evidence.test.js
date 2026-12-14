@@ -20,7 +20,7 @@ test('bounded real file and ordinary tool events issue only provable source meta
     read_calls: new Map([['read-call', { name: 'loom_fixture_inspect', args: { mode: 'read', relative_path: 'input.txt' }, seq: 10 }]]),
     read_records: [{ call_id: 'read-call', result_id: 'result-actual', result_seq: 11, is_error: false,
       result: { schema: 'loom.fixture-read.v1', path: 'input.txt', sha256: sha, size_bytes: bytes.length, read: true },
-      session: { harness: 'dsh', session_id: 'c774fd84-9496-45e8-862d-ba6c1cb74c6d', protocol: 'dsh-session-log', host_api: '0.2.2-rc.5', observed_seq: 11 } }],
+      session: { harness: 'dsh', session_id: 'c774fd84-9496-45e8-862d-ba6c1cb74c6d', protocol: 'dsh-session-log', host_api: '0.3.0-rc.1', observed_seq: 11 } }],
   }
   const result = await boundedReadArtifact(assignment, project, tracked)
   assert.equal(result.state, 'succeeded')

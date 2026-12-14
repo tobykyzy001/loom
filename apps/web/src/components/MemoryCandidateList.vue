@@ -43,8 +43,10 @@ watch(() => props.candidates, rows => {
 <section class="candidate-memories">
   <div class="section-heading"><h2>待审阅的项目观察</h2><span class="muted tiny">SOURCE-BOUND, NOT HABIT AUTOMATION</span></div>
   <p class="muted small">来源可回查的偏好候选。可以先纠正文字，但只有另一项明确确认才会保存为Memory；不会推断授权、总结经验或自动执行任务。</p>
-  <label for="candidate-filter">查看候选状态</label>
-  <select id="candidate-filter" v-model="localFilter" aria-label="审核候选项过滤"><option value="pending">待审阅 / 稍后</option><option value="later">稍后</option><option value="accepted">已接受</option><option value="never">不再建议</option><option value="rejected">已拒绝（历史）</option></select>
+  <div class="candidate-filter">
+    <label for="candidate-filter">查看候选状态</label>
+    <select id="candidate-filter" v-model="localFilter" aria-label="审核候选项过滤"><option value="pending">待审阅 / 稍后</option><option value="later">稍后</option><option value="accepted">已接受</option><option value="never">不再建议</option><option value="rejected">已拒绝（历史）</option></select>
+  </div>
   <EmptyState v-if="!candidates().length" icon="memories" title="没有这一类候选" description="只有基于明确项目来源的重复选择，不会自动产生长期授权。" />
   <article v-for="candidate in candidates()" :key="candidate.id" class="memory-item card candidate-card" :data-candidate-id="candidate.id">
     <div class="memory-item-top"><span class="scope-tag"><AppIcon name="projects" :size="13" />{{ title(candidate) }}</span><span class="scope-tag">{{ candidate.status }}</span></div>
@@ -80,3 +82,42 @@ watch(() => props.candidates, rows => {
   </article>
 </section>
 </template>
+
+<style scoped>
+.candidate-memories,
+.candidate-card,
+.candidate-editor,
+.memory-source {
+  min-width: 0;
+}
+.candidate-memories { grid-column: 1 / -1; margin-bottom: 4px; }
+.section-heading { gap: 12px; flex-wrap: wrap; }
+.section-heading h2 { color: var(--text-primary, var(--ink)); font-size: 16px; font-weight: 600; }
+.section-heading .tiny { color: var(--text-tertiary, var(--faint)); font-size: 12px; line-height: 1.45; }
+.candidate-memories > .small { margin-top: 8px; color: var(--text-secondary, var(--muted)); font-size: 13px; line-height: 1.55; }
+.candidate-filter { display: flex; gap: 12px; align-items: center; margin: 16px 0 14px; }
+.candidate-filter label { flex-shrink: 0; color: var(--text-secondary, var(--muted)); font-size: 13px; font-weight: 500; }
+.candidate-filter select { min-width: 0; max-width: 240px; padding: 8px 10px; color: var(--text-primary, var(--ink)); background: var(--bg-surface, var(--card)); border: 1px solid var(--border-subtle, var(--line)); border-radius: var(--radius-md, 8px); font-size: 13px; }
+.candidate-card { margin-bottom: 12px; padding: 18px; border-color: var(--border-subtle, var(--line)); border-radius: var(--radius-lg, 12px); }
+.candidate-card .memory-item-top { flex-wrap: wrap; gap: 8px; margin-top: 0; margin-bottom: 14px; }
+.scope-tag { max-width: 100%; color: var(--text-secondary, var(--muted)); background: var(--neutral-bg, #f3f4f6); border: 1px solid var(--border-subtle, var(--line)); font-size: 12px; line-height: 1.45; overflow-wrap: anywhere; }
+.candidate-card > p { color: var(--text-primary, var(--ink)); font-size: 14px; line-height: 1.65; overflow-wrap: anywhere; }
+.candidate-editor { margin-bottom: 14px; }
+.candidate-editor .field { margin-top: 0; }
+.candidate-editor .field label { color: var(--text-primary, var(--ink)); font-size: 13px; }
+.candidate-editor textarea { width: 100%; min-width: 0; color: var(--text-primary, var(--ink)); background: var(--bg-surface, var(--card)); border-color: var(--border-strong, #d1d5db); border-radius: var(--radius-md, 8px); font-size: 14px; }
+.candidate-editor .small { color: var(--text-tertiary, var(--faint)); font-size: 12px; line-height: 1.5; }
+.button-row { gap: 8px; margin-top: 14px; }
+.button-row .button { font-size: 13px; white-space: normal; }
+.button-row > .tiny { color: var(--text-tertiary, var(--faint)); font-size: 12px; line-height: 1.5; }
+.memory-source { display: flex; gap: 10px; align-items: center; justify-content: space-between; flex-wrap: wrap; margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--border-subtle, var(--line)); }
+.memory-source .tiny { color: var(--text-tertiary, var(--faint)); font-size: 12px; }
+.memory-source .text-link { font-size: 13px; }
+.candidate-card > .tiny { color: var(--text-tertiary, var(--faint)); font-size: 12px; line-height: 1.5; }
+@media (max-width: 520px) {
+  .candidate-filter { align-items: flex-start; flex-direction: column; gap: 6px; }
+  .candidate-filter select { width: 100%; max-width: 100%; }
+  .candidate-card { padding: 16px; }
+  .button-row .button { flex: 1 1 auto; }
+}
+</style>

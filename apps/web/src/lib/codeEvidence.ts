@@ -4,7 +4,7 @@ const SHA = /^[a-f0-9]{64}$/
 const ID = /^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,159}$/
 const UUID = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i
 const PATH = 'src/calc.js'
-// Public Session evidence range; plugin-side capability checks remain mandatory.
+// Public Session evidence range (`>=0.3.0-rc.1 <0.4.0-0`); plugin-side capability checks remain mandatory.
 export function compatibleDshHost(value: unknown): value is string {
   if (typeof value !== 'string' || value.length === 0 || value.length > 80) return false
   const versionParts = value.split('+')
@@ -16,9 +16,31 @@ export function compatibleDshHost(value: unknown): value is string {
   const parts = core.split('.')
   if (parts.length !== 3 || parts.some(part => !/^(0|[1-9]\d*)$/.test(part))) return false
   const [major, minor, patch] = parts.map(Number)
-  if (major !== 0 || minor !== 2 || patch < 2) return false
-  if (patch > 2) return prerelease === null || /^[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*$/.test(prerelease)
-  return prerelease === null || /^rc\.(0|[1-9]\d*)$/.test(prerelease) && Number(prerelease.slice(3)) >= 3
+  if (![major, minor, patch].every(Number.isSafeInteger) || major !== 0 || minor !== 3) return false
+  if (prerelease === null) return true
+  if (prerelease.length === 0) return false
+  const ids = prerelease.split('.').map(part => {
+    if (!/^[0-9A-Za-z-]+$/.test(part)) return null
+    if (/^\d+$/.test(part)) {
+      if (part.length > 1 && part.startsWith('0')) return null
+      const number = Number(part)
+      return Number.isSafeInteger(number) ? { raw: part, number } : null
+    }
+    return { raw: part, number: null }
+  })
+  if (ids.some(part => part === null)) return false
+  if (patch > 0) return true
+  const minPre: Array<{ raw: string; number: number | null }> = [{ raw: 'rc', number: null }, { raw: '1', number: 1 }]
+  for (let index = 0; index < Math.max(ids.length, minPre.length); index++) {
+    const a = ids[index], b = minPre[index]
+    if (!a || !b) return Boolean(a)
+    if (a.number !== null && b.number !== null) {
+      if (a.number !== b.number) return a.number > b.number
+    } else if (a.number !== null) return false
+    else if (b.number !== null) return true
+    else if (a.raw !== b.raw) return a.raw > b.raw
+  }
+  return true
 }
 const DIFF = [
   'index 2a10c8c..f582157 100644', '--- a/src/calc.js', '+++ b/src/calc.js',

@@ -296,7 +296,7 @@ export async function inspectBundle({ rawRoot, expected = EXPECTED, secrets = []
       const info = await lstat(target).catch(() => fail(`missing_relative_import:${relative}`))
       if (info.isSymbolicLink() || !info.isFile() || !files.has(relative)) fail(`unincluded_relative_import:${relative}`)
     }
-    for (const match of source.matchAll(/\bimport\(\s*['"]([^'"]+)['"]\s*\)/g)) staticImports.add(match[1])
+    for (const match of source.matchAll(/\bimport\(\s*['"]([^'"]+)['"](?=\s*[,\)])/g)) staticImports.add(match[1])
   }
   for (const specifier of staticImports) {
     if (specifier.startsWith('node:') || specifier.startsWith('.')) continue

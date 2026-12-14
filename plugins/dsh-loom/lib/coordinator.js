@@ -1,5 +1,7 @@
 import { resolve } from 'node:path'
 import { LocalNodeRunner, wireCapabilities } from '../src/runner.js'
+import { NodeIdentity } from '../src/identity.js'
+import { LoomHttpClient } from '../src/http.js'
 import { sleep, sha256, canonical } from '../src/util.js'
 import { admissionFence, cancellationFence, sameAuthorizedAssignment } from '../src/admission.js'
 
@@ -29,7 +31,7 @@ export class CoordinatorLoop {
       } catch (error) {
         if (this.signal.aborted) break
         this.lastError = error.message; failures++
-        this.onHeartbeat?.(null, error.message)
+        this.onHeartbeat?.(null, error)
         await sleep(Math.min(this.config.heartbeat_ms, 1000 * (2 ** Math.min(failures, 4))), this.signal)
       }
     }
@@ -269,8 +271,25 @@ async function annotateRevocation(runner, before, incoming) {
 }
 
 export async function createClient({ base_url: baseUrl, state_dir: stateDir, artifact_dir: artifactDir, baseUrl: legacyBaseUrl, stateDir: legacyStateDir, artifactDir: legacyArtifactDir, enrollment_code: enrollmentCode, enrollmentCode: legacyEnrollmentCode, fetch, registration, request_timeout_ms, project_roots: projectRoots, profile_id: profileId }, { signal } = {}) {
-  const runner = await LocalNodeRunner.create({ baseUrl: baseUrl || legacyBaseUrl, stateDir: resolve(stateDir || legacyStateDir), artifactDir: resolve(artifactDir || legacyArtifactDir),
-    enrollmentCode: enrollmentCode || legacyEnrollmentCode, fetch, strategy: 'dsh', registration: { profile_id: profileId, ...registration, project_roots: projectRoots }, requestTimeoutMs: request_timeout_ms, signal })
+  const selectedBaseUrl = baseUrl || legacyBaseUrl
+  const resolvedStateDir = resolve(stateDir || legacyStateDir)
+  const resolvedArtifactDir = resolve(artifactDir || legacyArtifactDir)
+  const selectedEnrollmentCode = enrollmentCode || legacyEnrollmentCode
+  if (typeof selectedEnrollmentCode === 'string' && selectedEnrollmentCode.trim()
+    && !(await NodeIdentity.readEnrollment(resolvedStateDir))) {
+    const http = new LoomHttpClient({ baseUrl: selectedBaseUrl, fetch,
+      ...(request_timeout_ms === undefined ? {} : { timeoutMs: request_timeout_ms }) })
+    try {
+      const result = await http.post('/api/v1/nodes/enrollment-check', { enrollment_code: selectedEnrollmentCode }, { noAuth: true, signal })
+      if (result?.ready !== true) throw Object.assign(new Error('Concierge returned an invalid enrollment preflight receipt'), {
+        code: 'invalid_enrollment_preflight_receipt',
+      })
+    } catch (error) {
+      if (![404, 405].includes(error?.status)) throw error
+    }
+  }
+  const runner = await LocalNodeRunner.create({ baseUrl: selectedBaseUrl, stateDir: resolvedStateDir, artifactDir: resolvedArtifactDir,
+    enrollmentCode: selectedEnrollmentCode, fetch, strategy: 'dsh', registration: { profile_id: profileId, ...registration, project_roots: projectRoots }, requestTimeoutMs: request_timeout_ms, signal })
   return { runner, client: runner.client, capabilities: runner.capabilities }
 }
 export async function runLocalDshPlugin(config, dependency, { signal, onHeartbeat } = {}) {

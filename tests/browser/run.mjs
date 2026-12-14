@@ -269,7 +269,12 @@ async function run() {
       assert.match(grant, /Synthetic browser Project/); assert.match(grant, /读取/); assert.match(grant, /写入/)
       assert.ok(grant.includes(node.nodeId)); assert.equal(await page.locator('.grant-item .status-badge').innerText(), '有效')
       await page.locator('.main-nav').getByRole('button', { name: '设备', exact: true }).click()
-      assert.ok((await page.locator('.node-heading h3').innerText()).includes(node.nodeId)); assert.match(await page.locator('.node-heading').innerText(), /在线/)
+      assert.ok((await page.locator('.node-heading h3').innerText()).trim().length > 0); assert.match(await page.locator('.node-heading').innerText(), /在线/)
+      const nodeDetails = page.locator('.node-item').first().locator('details.node-details')
+      await nodeDetails.locator('summary').click()
+      assert.equal(await nodeDetails.evaluate(element => element.open), true)
+      assert.ok((await nodeDetails.innerText()).includes(node.nodeId), 'The exact full Node ID remains available in the expanded technical details')
+      await nodeDetails.locator('summary').click()
       await screenshot('02-desktop-node-and-permission-scope')
     })
     await phase('actual-Node-write-artifact-effect-and-lease-expanded', async () => {

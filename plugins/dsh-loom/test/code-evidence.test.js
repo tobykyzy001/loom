@@ -27,7 +27,7 @@ async function setup() {
   return realpath(root)
 }
 function records(passed = true, { edit = true, test = true, valid = true } = {}) {
-  const session = { harness: 'dsh', session_id: 'actual-fixture-session', protocol: 'dsh-session-log', host_api: '0.2.2-rc.3', observed_seq: 5 }
+  const session = { harness: 'dsh', session_id: 'actual-fixture-session', protocol: 'dsh-session-log', host_api: '0.3.0-rc.1', observed_seq: 5 }
   const result = []
   if (edit) result.push({ call: { name: 'loom_fixture_code_edit', args: { path: 'src/calc.js' }, seq: 1 }, call_id: 'edit-call', result_id: 'edit-result', seq: 2,
     session, edit: { path: 'src/calc.js', previous_sha256: oldSha, sha256: hash(Buffer.from(expected)), size_bytes: Buffer.byteLength(expected), baseline_test_exit_code: 1 } })
@@ -329,7 +329,7 @@ test('a pre-test abort preserves source evidence but never confuses an actual co
   const cancelledRecord = () => {
     const captured = recordsWithStoppedCall()
     return { agent: { session: { id: 'actual-fixture-session' } },
-    session_ref: { session_id: 'actual-fixture-session', harness: 'dsh', host_api: '0.2.2-rc.3', protocol: 'dsh-session-log', observed_seq: 18 },
+    session_ref: { session_id: 'actual-fixture-session', harness: 'dsh', host_api: '0.3.0-rc.1', protocol: 'dsh-session-log', observed_seq: 18 },
     code_calls: new Map([['stopped-verify-call', captured[1].call]]),
     code_tool_records: captured, cancel_requested: true, abort_reason: 'user', abort_seq: 18,
     abort_stage: { aborted: true, reason: 'user', phase: 'before-test-subprocess' } }

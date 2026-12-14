@@ -141,6 +141,7 @@ function confirmDraft(): void {
 function addStep(): void { if (canAddStep.value) steps.value.push('') }
 function removeStep(index: number): void { if (steps.value.length > 1 && !props.busy) steps.value.splice(index, 1) }
 function provenance(value: FactProvenance): string { return planProvenanceLabel(value) }
+function provenanceClass(value: FactProvenance): string { return `provenance-${value}` }
 </script>
 
 <template>
@@ -168,47 +169,41 @@ function provenance(value: FactProvenance): string { return planProvenanceLabel(
     <fieldset class="plan-resource-fields" :disabled="busy || draft?.status === 'discarded'">
       <legend>精确资源选择</legend>
       <p class="hint">可直接填完整 ID，或从已有 props 选项中明确选择。不会默认第一个资源，也不会从列表自动换绑。</p>
-      <label for="plan-project">Project ID</label>
-      <input id="plan-project" v-model="selection.project_id" maxlength="160" autocomplete="off" />
+      <div class="resource-field-group"><label for="plan-project">Project ID</label>
       <select aria-label="从已有 Project 选择" :value="selection.project_id" @change="selection.project_id = ($event.target as HTMLSelectElement).value">
         <option value="">请选择 Project（不默认）</option>
         <option v-for="option in optionList('projectOptions', selection.project_id)" :key="option.id" :value="option.id" :disabled="option.disabled">{{ option.id }}<template v-if="option.label"> · {{ option.label }}</template></option>
-      </select>
+      </select><input id="plan-project" v-model="selection.project_id" maxlength="160" autocomplete="off" placeholder="精确 Project ID" /></div>
 
-      <label for="plan-grant">已有 Grant ID</label>
-      <input id="plan-grant" v-model="selection.grant_id" maxlength="160" autocomplete="off" />
+      <div class="resource-field-group"><label for="plan-grant">已有 Grant ID</label>
       <select aria-label="从已有 Grant 选择" :value="selection.grant_id" @change="selection.grant_id = ($event.target as HTMLSelectElement).value">
         <option value="">请选择 Grant（不自动签发）</option>
         <option v-for="option in optionList('grantOptions', selection.grant_id)" :key="option.id" :value="option.id" :disabled="option.disabled">{{ option.id }}<template v-if="option.label"> · {{ option.label }}</template></option>
-      </select>
+      </select><input id="plan-grant" v-model="selection.grant_id" maxlength="160" autocomplete="off" placeholder="精确 Grant ID" /></div>
 
-      <label for="plan-binding">Grant 派生的精确 ProjectBinding ID</label>
-      <input id="plan-binding" :value="draft?.ticket.project_binding_id ?? ''" readonly placeholder="只能来自当前草案已有 TicketDraft" />
+      <div class="resource-field-group"><label for="plan-binding">Grant 派生的精确 ProjectBinding ID</label>
       <select v-if="bindingOptions.length" aria-label="查看草案已有 Binding 选项" :value="draft?.ticket.project_binding_id ?? ''" disabled>
         <option value="">当前草案没有 Binding</option>
         <option v-for="option in optionList('bindingOptions', draft?.ticket.project_binding_id)" :key="option.id" :value="option.id">{{ option.id }}<template v-if="option.label"> · {{ option.label }}</template></option>
-      </select>
+      </select><input id="plan-binding" :value="draft?.ticket.project_binding_id ?? ''" readonly placeholder="只能来自当前草案已有 TicketDraft" /></div>
 
-      <label for="plan-node">Node ID</label>
-      <input id="plan-node" v-model="selection.node_id" maxlength="160" autocomplete="off" />
+      <div class="resource-field-group"><label for="plan-node">Node ID</label>
       <select aria-label="从已有 Node 选择" :value="selection.node_id" @change="selection.node_id = ($event.target as HTMLSelectElement).value">
         <option value="">请选择 Node（不自动换绑）</option>
         <option v-for="option in optionList('nodeOptions', selection.node_id)" :key="option.id" :value="option.id" :disabled="option.disabled">{{ option.id }}<template v-if="option.label"> · {{ option.label }}</template></option>
-      </select>
+      </select><input id="plan-node" v-model="selection.node_id" maxlength="160" autocomplete="off" placeholder="精确 Node ID" /></div>
 
-      <label for="plan-installation">Installation ID</label>
-      <input id="plan-installation" v-model="selection.installation_id" maxlength="160" autocomplete="off" />
+      <div class="resource-field-group"><label for="plan-installation">Installation ID</label>
       <select aria-label="从已有 Installation 选择" :value="selection.installation_id" @change="selection.installation_id = ($event.target as HTMLSelectElement).value">
         <option value="">请选择完整 Installation 身份</option>
         <option v-for="option in optionList('installationOptions', selection.installation_id)" :key="option.id" :value="option.id" :disabled="option.disabled">{{ option.id }}<template v-if="option.label"> · {{ option.label }}</template></option>
-      </select>
+      </select><input id="plan-installation" v-model="selection.installation_id" maxlength="160" autocomplete="off" placeholder="精确 Installation ID" /></div>
 
-      <label for="plan-worker">Worker ID</label>
-      <input id="plan-worker" v-model="selection.worker_id" maxlength="160" autocomplete="off" />
+      <div class="resource-field-group"><label for="plan-worker">Worker ID</label>
       <select aria-label="从已有 Worker 选择" :value="selection.worker_id" @change="selection.worker_id = ($event.target as HTMLSelectElement).value">
         <option value="">请选择 Worker（不使用替补）</option>
         <option v-for="option in optionList('workerOptions', selection.worker_id)" :key="option.id" :value="option.id" :disabled="option.disabled">{{ option.id }}<template v-if="option.label"> · {{ option.label }}</template></option>
-      </select>
+      </select><input id="plan-worker" v-model="selection.worker_id" maxlength="160" autocomplete="off" placeholder="精确 Worker ID" /></div>
     </fieldset>
 
     <div class="plan-kind-fields">
@@ -222,16 +217,16 @@ function provenance(value: FactProvenance): string { return planProvenanceLabel(
 
     <section v-if="draft" class="plan-evidence" aria-label="草案事实、缺口与 Memory 元数据">
       <h3>事实来源</h3>
-      <p v-for="(fact, index) in draft.facts" :key="`${fact.key}-${fact.resource_id}-${index}`" class="small"><code>{{ fact.key }}</code> · {{ fact.resource_id ?? '无资源 ID' }} · <strong>{{ provenance(fact.provenance) }}</strong></p>
-      <p v-if="draft.project_inventory" class="small">Project {{ draft.project_inventory.project_id }} · {{ draft.project_inventory.name }} · {{ draft.project_inventory.mode }} · v{{ draft.project_inventory.version }} · {{ provenance(draft.project_inventory.provenance) }}</p>
-      <p v-if="draft.node_inventory" class="small">Node/Installation {{ draft.node_inventory.node_id }}/{{ draft.node_inventory.installation_id }} · {{ draft.node_inventory.reachability }}/{{ draft.node_inventory.freshness }} · {{ provenance(draft.node_inventory.provenance) }}</p>
-      <p v-if="draft.node_inventory?.worker" class="small">Worker {{ draft.node_inventory.worker.worker_id }} · {{ draft.node_inventory.worker.reachability }} · capabilities={{ draft.node_inventory.worker.capabilities.join(', ') }} · {{ provenance(draft.node_inventory.worker.provenance) }}</p>
+      <p v-for="(fact, index) in draft.facts" :key="`${fact.key}-${fact.resource_id}-${index}`" class="small"><code>{{ fact.key }}</code> · {{ fact.resource_id ?? '无资源 ID' }} · <strong :class="provenanceClass(fact.provenance)">{{ provenance(fact.provenance) }}</strong></p>
+      <p v-if="draft.project_inventory" class="small">Project {{ draft.project_inventory.project_id }} · {{ draft.project_inventory.name }} · {{ draft.project_inventory.mode }} · v{{ draft.project_inventory.version }} · <strong :class="provenanceClass(draft.project_inventory.provenance)">{{ provenance(draft.project_inventory.provenance) }}</strong></p>
+      <p v-if="draft.node_inventory" class="small">Node/Installation {{ draft.node_inventory.node_id }}/{{ draft.node_inventory.installation_id }} · {{ draft.node_inventory.reachability }}/{{ draft.node_inventory.freshness }} · <strong :class="provenanceClass(draft.node_inventory.provenance)">{{ provenance(draft.node_inventory.provenance) }}</strong></p>
+      <p v-if="draft.node_inventory?.worker" class="small">Worker {{ draft.node_inventory.worker.worker_id }} · {{ draft.node_inventory.worker.reachability }} · capabilities={{ draft.node_inventory.worker.capabilities.join(', ') }} · <strong :class="provenanceClass(draft.node_inventory.worker.provenance)">{{ provenance(draft.node_inventory.worker.provenance) }}</strong></p>
       <h3>Gaps 与缺能力说明</h3>
       <p v-if="!draft.gaps.length" class="small">当前快照没有 gaps；这只是可确认草案，不是未来授权保证。</p>
-      <ul v-else><li v-for="(gap, index) in draft.gaps" :key="`${gap.code}-${index}`"><code>{{ gap.code }}</code> · {{ gap.message }} · {{ provenance(gap.provenance) }}</li></ul>
+      <ul v-else><li v-for="(gap, index) in draft.gaps" :key="`${gap.code}-${index}`"><code>{{ gap.code }}</code> · {{ gap.message }} · <strong :class="provenanceClass(gap.provenance)">{{ provenance(gap.provenance) }}</strong></li></ul>
       <h3>已确认 Memory 元数据（只读）</h3>
       <p class="hint">仅 ID、scope、version 与来源；不加载或展示 Memory 正文。</p>
-      <dl v-for="memory in draft.memories" :key="memory.memory_id"><dt class="mono">{{ memory.memory_id }}</dt><dd>scope={{ memory.scope }} · version={{ memory.version }} · project={{ memory.project_id ?? '无' }} · {{ provenance(memory.provenance) }}</dd></dl>
+      <dl v-for="memory in draft.memories" :key="memory.memory_id"><dt class="mono">{{ memory.memory_id }}</dt><dd>scope={{ memory.scope }} · version={{ memory.version }} · project={{ memory.project_id ?? '无' }} · <strong :class="provenanceClass(memory.provenance)">{{ provenance(memory.provenance) }}</strong></dd></dl>
       <p class="mono small">creation_authority={{ draft.ticket.creation_authority }} · required_permission={{ draft.ticket.required_permission }}</p>
     </section>
 
@@ -258,12 +253,28 @@ function provenance(value: FactProvenance): string { return planProvenanceLabel(
 </template>
 
 <style scoped>
-.plan-draft-editor { display: grid; gap: 13px; }
-.plan-draft-editor textarea, .plan-draft-editor input:not([type='checkbox']), .plan-draft-editor select { width: 100%; box-sizing: border-box; }
-.plan-draft-editor fieldset { border: 1px solid var(--line); border-radius: 8px; display: grid; gap: 10px; min-width: 0; }
-.plan-step-row, .plan-kind-fields, .plan-evidence, .plan-confirmation { display: grid; gap: 9px; }
-.plan-evidence, .plan-confirmation { border-top: 1px solid var(--line); padding-top: 13px; }
-.plan-evidence p, .plan-evidence dl { margin: 0; overflow-wrap: anywhere; }
-.plan-explicit-check { display: flex; gap: 9px; align-items: flex-start; }
-.plan-explicit-check input { margin-top: 4px; }
+.plan-draft-editor { display: grid; gap: 14px; color: var(--text-secondary); font-size: 13px; }
+.plan-draft-editor { min-width: 0; }
+.plan-draft-editor textarea, .plan-draft-editor input:not([type='checkbox']), .plan-draft-editor select { width: 100%; min-width: 0; min-height: 36px; box-sizing: border-box; padding: 8px 11px; border: 1px solid var(--border-subtle); border-radius: var(--radius-md); background: var(--bg-surface); color: var(--text-primary); font-size: 13px; line-height: 1.5; }
+.plan-draft-editor textarea { resize: vertical; }
+.plan-draft-editor input:not([type='checkbox']), .resource-field-group input { font-family: var(--font-mono); font-size: 12px; }
+.plan-draft-editor textarea:focus, .plan-draft-editor input:not([type='checkbox']):focus, .plan-draft-editor select:focus { border-color: var(--brand); box-shadow: var(--focus-ring); }
+.plan-draft-editor > label, .plan-draft-editor legend, .plan-step-row label, .plan-kind-fields label, .resource-field-group label, .plan-confirmation > label { color: var(--text-secondary); font-size: 13px; font-weight: 500; }
+.plan-draft-editor fieldset { border: 1px solid var(--border-subtle); border-radius: var(--radius-lg); padding: 16px; display: grid; gap: 12px; min-width: 0; margin: 0; }
+.plan-step-row, .plan-kind-fields, .plan-confirmation { display: grid; gap: 9px; }
+.plan-resource-fields { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.plan-resource-fields > legend, .plan-resource-fields > .hint { grid-column: 1 / -1; }
+.resource-field-group { min-width: 0; display: grid; align-content: start; gap: 8px; padding: 12px; border: 1px solid var(--border-subtle); border-radius: var(--radius-md); background: var(--bg-subtle); }
+.plan-evidence { display: grid; gap: 10px; padding: 16px; border: 1px solid var(--border-subtle); border-radius: var(--radius-md); background: var(--bg-subtle); }
+.plan-evidence h3, .planner-composer h2, .plan-confirmation h3 { color: var(--text-primary); }
+.plan-evidence p, .plan-evidence dl { margin: 0; overflow-wrap: anywhere; color: var(--text-secondary); }
+.plan-evidence strong { display: inline-block; max-width: 100%; padding: 1px 6px; border: 1px solid var(--neutral-border); border-radius: 999px; color: var(--neutral-fg); background: var(--neutral-bg); font-size: 12px; font-weight: 500; line-height: 1.45; overflow-wrap: anywhere; }
+.plan-evidence strong.provenance-observed { color: var(--success-fg); background: var(--success-bg); border-color: var(--success-border); }
+.plan-evidence strong.provenance-self_reported { color: var(--warning-fg); background: var(--warning-bg); border-color: var(--warning-border); }
+.plan-evidence strong.provenance-unknown { color: var(--neutral-fg); background: var(--neutral-bg); border-color: var(--neutral-border); }
+.plan-evidence code, .plan-evidence dt { font-family: var(--font-mono); font-size: 12px; overflow-wrap: anywhere; }
+.plan-confirmation { border-top: 1px solid var(--border-subtle); padding-top: 16px; }
+.plan-explicit-check { display: flex; gap: 9px; align-items: flex-start; line-height: 1.6; }
+.plan-explicit-check input { margin-top: 4px; accent-color: var(--brand); }
+@media (max-width: 680px) { .plan-resource-fields { grid-template-columns: minmax(0, 1fr); } .plan-draft-editor fieldset { padding: 12px; } }
 </style>

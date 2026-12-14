@@ -26,15 +26,84 @@ export async function loadClient(React = { createElement() {} }) {
     .replace('const requests = React.useRef();', 'const requests = React.useRef(); Object.defineProperty(__clientTest, "requests", { get: () => requests, configurable: true });')
   assert.notEqual(exposed, source, 'the generated NodeForm and request ref must remain instrumentable')
   vm.runInNewContext(exposed, sandbox, { filename: 'client.js' })
-  registration.factory(name => name === 'react' ? React : { z: {} })
+  const z = new Proxy({}, { get: () => () => schema })
+  const schema = { min() { return this }, optional() { return this } }
+  const plugin = registration.factory(name => name === 'react' ? React : { z })
   assert.equal(typeof hooks.NodeForm, 'function')
   return {
     NodeForm: hooks.NodeForm,
+    plugin,
     get requests() { return hooks.requests },
     poll() {
       assert.ok(intervals.size, 'the generated status effect must have an active interval')
       return [...intervals].at(-1)()
     },
+  }
+}
+
+/** Model Cordis' nested service boundary, not just the React component in isolation. */
+export function createClientHost({ connection, configForms, mountError } = {}) {
+  const registrations = []
+  let unmountCalls = 0
+  const remoteFor = (allowed) => ({
+    async $mount(contribution) {
+      if (mountError) throw mountError
+      assert.deepEqual([...contribution.descriptors].map(value => value.method),
+        ['testConnection', 'getConnectionStatus', 'reconnectWorker'])
+      return async () => { unmountCalls++ }
+    },
+    get loomNodeConnection() {
+      if (!allowed) throw new Error('cannot get property "remote.loomNodeConnection" without inject')
+      return connection
+    },
+  })
+  const slots = {
+    register(definition, renderer) {
+      const registration = { ...definition, renderer, disposed: false, async dispose() { this.disposed = true } }
+      registrations.push(registration)
+      return registration
+    },
+    inject(_name, register) { return register() },
+  }
+  const ctx = {
+    remote: remoteFor(false),
+    slots,
+    configForms,
+    locale: { register() {}, bind: () => key => key },
+    effect(execute) {
+      const dispose = execute()
+      return async () => {
+        if (typeof dispose === 'function') await dispose()
+        else await dispose?.dispose?.()
+      }
+    },
+    inject(dependencies, callback) {
+      const scope = Object.create(ctx)
+      const effects = []
+      scope.remote = remoteFor(dependencies.includes('remote.loomNodeConnection'))
+      scope.effect = execute => {
+        const dispose = execute()
+        const cleanup = async () => {
+          if (typeof dispose === 'function') await dispose()
+          else await dispose?.dispose?.()
+        }
+        effects.push(cleanup)
+        return cleanup
+      }
+      const dispose = callback(scope)
+      return {
+        async dispose() {
+          if (typeof dispose === 'function') await dispose()
+          else await dispose?.dispose?.()
+          for (const cleanup of effects.reverse()) await cleanup()
+        },
+      }
+    },
+  }
+  return {
+    ctx,
+    registrations,
+    get unmountCalls() { return unmountCalls },
   }
 }
 

@@ -918,10 +918,41 @@ fn validate_common(
     Ok(())
 }
 
-/// DSH host evidence accepts the reviewed public protocol's semantic range.
+/// DSH host evidence accepts the reviewed public protocol's semantic range (`>=0.3.0-rc.1 <0.4.0-0`).
 /// The plugin separately verifies the actual public Agent/Session/LLM surfaces;
 /// this controller check never treats a version string as execution evidence.
 fn compatible_dsh_host(value: &str) -> bool {
+    const MAX_SAFE: u64 = (1_u64 << 53) - 1;
+    #[derive(PartialEq, Eq)]
+    enum PreId<'a> {
+        Numeric(u64),
+        Alpha(&'a str),
+    }
+    fn parse_pre_id(part: &str) -> Option<PreId<'_>> {
+        if part.is_empty()
+            || !part
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
+        {
+            return None;
+        }
+        if part.bytes().all(|byte| byte.is_ascii_digit()) {
+            if part.len() > 1 && part.starts_with('0') {
+                return None;
+            }
+            let number = part.parse::<u64>().ok().filter(|&n| n <= MAX_SAFE)?;
+            return Some(PreId::Numeric(number));
+        }
+        Some(PreId::Alpha(part))
+    }
+    fn cmp_pre_id(left: &PreId<'_>, right: &PreId<'_>) -> std::cmp::Ordering {
+        match (left, right) {
+            (PreId::Numeric(a), PreId::Numeric(b)) => a.cmp(b),
+            (PreId::Numeric(_), PreId::Alpha(_)) => std::cmp::Ordering::Less,
+            (PreId::Alpha(_), PreId::Numeric(_)) => std::cmp::Ordering::Greater,
+            (PreId::Alpha(a), PreId::Alpha(b)) => a.cmp(b),
+        }
+    }
     if value.is_empty() || value.len() > 80 {
         return false;
     }
@@ -954,27 +985,40 @@ fn compatible_dsh_host(value: &str) -> bool {
     {
         return false;
     }
-    let numbers: Vec<u64> = parts.iter().filter_map(|part| part.parse().ok()).collect();
-    if numbers.len() != 3 || numbers[0] != 0 || numbers[1] != 2 || numbers[2] < 2 {
+    let numbers: Vec<u64> = parts
+        .iter()
+        .filter_map(|part| part.parse::<u64>().ok().filter(|&n| n <= MAX_SAFE))
+        .collect();
+    if numbers.len() != 3 || numbers[0] != 0 || numbers[1] != 3 {
         return false;
     }
-    if numbers[2] > 2 {
-        return prerelease.is_none_or(|pre| {
-            !pre.is_empty()
-                && pre.split('.').all(|part| {
-                    !part.is_empty()
-                        && part
-                            .bytes()
-                            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
-                })
-        });
+    let Some(pre) = prerelease else {
+        return true;
+    };
+    if pre.is_empty() {
+        return false;
     }
-    prerelease.is_none_or(|pre| {
-        pre.strip_prefix("rc.")
-            .filter(|number| !number.is_empty() && (number.len() == 1 || !number.starts_with('0')))
-            .and_then(|number| number.parse::<u64>().ok())
-            .is_some_and(|number| number >= 3)
-    })
+    let Some(ids) = pre.split('.').map(parse_pre_id).collect::<Option<Vec<_>>>() else {
+        return false;
+    };
+    if numbers[2] > 0 {
+        return true;
+    }
+    let min_pre = [PreId::Alpha("rc"), PreId::Numeric(1)];
+    for index in 0..ids.len().max(min_pre.len()) {
+        match (ids.get(index), min_pre.get(index)) {
+            (Some(a), Some(b)) => {
+                let ord = cmp_pre_id(a, b);
+                if ord != std::cmp::Ordering::Equal {
+                    return ord == std::cmp::Ordering::Greater;
+                }
+            }
+            (Some(_), None) => return true,
+            (None, Some(_)) => return false,
+            (None, None) => break,
+        }
+    }
+    true
 }
 
 pub(crate) fn validate_session(session: &SessionEvidence) -> Result<()> {
@@ -1949,7 +1993,7 @@ mod tests {
         "size_bytes",
     ];
     fn session(observed: u64) -> Value {
-        json!({"harness":"dsh","session_id":SESSION,"host_api":"0.2.2-rc.3","protocol":"dsh-session-log","observed_seq":observed})
+        json!({"harness":"dsh","session_id":SESSION,"host_api":"0.3.0-rc.1","protocol":"dsh-session-log","observed_seq":observed})
     }
     fn change() -> Value {
         json!({"schema":"loom.code-change.v1","type":"dsh-tool-result","name":CHANGE,
@@ -2028,7 +2072,7 @@ mod tests {
             json!({
                 "schema":"loom.read-provenance.v1", "call_id":"read-call", "call_seq":10,
                 "result_id":"read-result", "result_seq":result_seq,
-                "session":{"harness":"dsh", "host_api":"0.2.2-rc.5", "protocol":"dsh-session-log",
+                "session":{"harness":"dsh", "host_api":"0.3.0-rc.2", "protocol":"dsh-session-log",
                     "session_id":SESSION, "observed_seq":17},
                 "path":"input.txt", "sha256":"a".repeat(64), "size_bytes":47,
                 "read_observed":true, "raw_artifact_published":false,
@@ -2150,7 +2194,7 @@ mod tests {
             ..report_ref.clone()
         };
         let other_host = SessionEvidence {
-            host_api: "0.2.2-rc.3".into(),
+            host_api: "0.3.0-rc.1".into(),
             ..report_ref.clone()
         };
         for invalid in [stale, other_host] {
@@ -2378,12 +2422,12 @@ mod tests {
     #[test]
     fn session_host_api_uses_the_public_semantic_version_range() {
         for version in [
-            "0.2.2-rc.3",
-            "0.2.2-rc.4",
-            "0.2.2-rc.10",
-            "0.2.2",
-            "0.2.3",
-            "0.2.3-alpha.1",
+            "0.3.0-rc.1",
+            "0.3.0-rc.2",
+            "0.3.0-rc.10",
+            "0.3.0",
+            "0.3.1",
+            "0.3.1-alpha.1",
         ] {
             let mut input = session(12);
             input["host_api"] = json!(version);
@@ -2391,11 +2435,14 @@ mod tests {
             validate_session(&parsed).unwrap();
         }
         for version in [
-            "0.2.2-rc.2",
+            "0.2.2-rc.5",
+            "0.2.3",
             "0.3.0-alpha.1",
-            "0.3.0",
-            "0.2.2+",
-            "0.2.2+build+meta",
+            "0.3.0-rc.0",
+            "0.4.0-alpha.1",
+            "0.4.0",
+            "0.3.0+",
+            "0.3.0+build+meta",
             "",
             "https://private.invalid",
         ] {
@@ -2585,7 +2632,7 @@ mod tests {
             }),
             ("wrong host api", {
                 let mut v = change();
-                v["session"]["host_api"] = json!("0.3.0");
+                v["session"]["host_api"] = json!("0.2.2-rc.5");
                 v
             }),
             ("unknown session key", {

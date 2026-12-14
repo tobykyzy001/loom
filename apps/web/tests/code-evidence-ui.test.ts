@@ -21,7 +21,7 @@ const ids = {
   secondVerification: '66666666-6666-4666-8666-666666666666',
   secondEffect: '77777777-7777-4777-8777-777777777777',
 }
-function session(): Evidence { return { harness: 'dsh', session_id: sessionId, host_api: '0.2.2-rc.3', protocol: 'dsh-session-log', observed_seq: 4 } }
+function session(): Evidence { return { harness: 'dsh', session_id: sessionId, host_api: '0.3.0-rc.1', protocol: 'dsh-session-log', observed_seq: 4 } }
 function change(result = 'edit-result'): Evidence {
   return { schema: 'loom.code-change.v1', type: 'dsh-tool-result', name: 'loom_fixture_code_edit', call_id: 'edit-call', call_seq: 1, result_id: result, result_seq: 2, session: session(), path: 'src/calc.js', previous_sha256: oldSha, sha256: newSha, size_bytes: 52 }
 }
@@ -124,11 +124,11 @@ describe('strict downloaded code evidence relation', () => {
       if (value && typeof value === 'object') return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, key === 'host_api' ? host_api : upgrade(item, host_api)]))
       return value
     }
-    for (const version of ['0.2.2-rc.4', '0.2.2-rc.5', '0.2.3']) {
+    for (const version of ['0.3.0-rc.2', '0.3.0', '0.3.1', '0.3.1-alpha.1']) {
       const upgraded = upgrade(f, version) as ReturnType<typeof fixture>
       expect(codeArtifactPresentation(upgraded.ticket, upgraded.verification, [upgraded.diff])).toMatchObject({ kind: 'verification', exitCode: 1, passed: false })
     }
-    for (const version of ['0.2.2-rc.2', '0.3.0-alpha.1', '0.3.0', '0.2.2+', '0.2.2+build+meta', 'https://private.invalid']) {
+    for (const version of ['0.2.2-rc.3', '0.2.2-rc.5', '0.2.3', '0.3.0-alpha.1', '0.3.0-rc.0', '0.4.0-alpha.1', '0.4.0', '0.3.0+', '0.3.0+build+meta', 'https://private.invalid']) {
       const invalid = upgrade(f, version) as ReturnType<typeof fixture>
       incomplete(invalid.ticket, invalid.verification, [invalid.diff])
     }

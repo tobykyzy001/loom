@@ -1452,7 +1452,7 @@ mod tests {
             session: SessionEvidence {
                 harness: "dsh".into(),
                 session_id: "00000000-0000-4000-8000-000000000001".into(),
-                host_api: "0.2.2-rc.5".into(),
+                host_api: "0.3.0-rc.1".into(),
                 protocol: "dsh-session-log".into(),
                 observed_seq: 4,
             },

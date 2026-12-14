@@ -113,10 +113,11 @@ async function appVisible(page, origin) {
     const root = document.getElementById('app')
     const heading = document.querySelector('.workspace-heading h1')
     return {
-      content: root?.textContent?.includes('你的工作空间'),
+      content: root?.textContent?.includes('对话工作台'),
       appChildren: root?.children.length,
       heading: heading?.textContent,
       display: getComputedStyle(heading).display,
+      workspaceVisible: (document.getElementById('workspace-content')?.getBoundingClientRect().width ?? 0) > 0,
       stylesheetCount: [...document.styleSheets].filter(sheet => {
         try { return sheet.cssRules.length > 0 } catch { return false }
       }).length,
@@ -126,7 +127,8 @@ async function appVisible(page, origin) {
   })
   assert.equal(structure.content, true)
   assert.ok(structure.appChildren > 0)
-  assert.equal(structure.heading.includes('你的工作空间'), true)
+  assert.equal(structure.heading.includes('对话工作台'), true)
+  assert.equal(structure.workspaceVisible, true)
   assert.notEqual(structure.display, 'none')
   assert.ok(structure.stylesheetCount > 0, 'The actual cached CSS has parsed, not merely a downloaded HTML line')
   assert.ok(structure.contentWidth <= structure.viewport + 1, JSON.stringify(structure))

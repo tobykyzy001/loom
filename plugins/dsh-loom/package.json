@@ -17,7 +17,7 @@
     "./icon": "./icon.svg"
   },
   "files": ["index.js", "configuration.js", "client.js", "client-config.mjs", "client-locales.json", "client-requests.mjs", "client-view.js", "cordis.patch.yml", "lib", "src", "locale/*.json", "README.md", "REFERENCE.md", "MODEL_INVENTORY.md", "icon.svg"],
-  "engines": { "node": ">=24.9.0", "dsh": ">=0.2.2-rc.3 <0.3.0-0" },
+  "engines": { "node": "^24.22.3 || >=26.13.1", "dsh": ">=0.3.0-rc.1 <0.4.0-0" },
   "dsh": {
     "bundle": { "patch": "./cordis.patch.yml" },
     "client": {
@@ -28,15 +28,17 @@
     }
   },
   "dependencies": {
-    "@deepseek-ai/cosmokit": "1.9.0",
-    "@deepseek-ai/schemastery": "3.19.0",
+    "@deepseek-ai/cosmokit": "1.10.0",
+    "@deepseek-ai/schemastery": "3.20.0",
     "zod": "4.6.6"
   },
   "peerDependencies": {
-    "@deepseek-ai/dsh-home-paths": ">=0.2.2-rc.3 <0.3.0-0",
-    "@deepseek-ai/dsh-typert-protocol": ">=0.2.2-rc.3 <0.3.0-0"
+    "@deepseek-ai/dsh": ">=0.3.0-rc.1 <0.4.0-0",
+    "@deepseek-ai/dsh-home-paths": ">=0.3.0-rc.1 <0.4.0-0",
+    "@deepseek-ai/dsh-typert-protocol": ">=0.3.0-rc.1 <0.4.0-0"
   },
   "peerDependenciesMeta": {
+    "@deepseek-ai/dsh": { "optional": true },
     "@deepseek-ai/dsh-home-paths": { "optional": true },
     "@deepseek-ai/dsh-typert-protocol": { "optional": true }
   },

@@ -113,7 +113,7 @@ async function execute(scenario, options) {
   const fixture = await worktree(options)
   const assigned = assignment(fixture.project)
   const ordinary = host(fixture.project, assigned, scenario)
-  const adapter = new DshAdapter(ordinary.ctx, { agentSessionId: ordinary.session.id, hostVersion: '0.2.2-rc.5' })
+  const adapter = new DshAdapter(ordinary.ctx, { agentSessionId: ordinary.session.id, hostVersion: '0.3.0-rc.1' })
   const operation = adapter.executeAssignment(assigned, { projectRoot: fixture.project, reportLink: async () => {} })
   if (scenario === 'cancel') {
     while (!ordinary.agent.cancel || ordinary.session.seq < 3) await new Promise(resolve => setTimeout(resolve, 2))

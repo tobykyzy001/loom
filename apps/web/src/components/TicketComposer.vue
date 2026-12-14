@@ -51,30 +51,22 @@ function submit() {
 
 <template>
   <section class="composer" aria-label="新任务">
-    <div v-if="form.kind === 'read_summary'" class="optional-read-path"><label for="read-relative-path">读取路径 <span class="muted">可选 · 默认由服务确定</span></label><input id="read-relative-path" v-model="form.relative_path" placeholder="例如 README.md，不填则读取项目简报" maxlength="512" autocomplete="off" /></div>
-
-    <div class="composer-topline">
-      <span class="eyebrow composer-label"><AppIcon name="sparkle" :size="14" /> 交给 Loom</span>
-      <span class="small muted">一个小步骤，也是一个好开始</span>
-    </div>
-    <label class="sr-only" for="task-objective">任务目标</label>
-    <textarea id="task-objective" v-model="form.objective" placeholder="描述要完成的任务…" maxlength="2000" rows="3" @keydown.meta.enter="submit" @keydown.ctrl.enter="submit" />
-    <div class="composer-project">
-      <label for="project-select">项目</label>
-      <select id="project-select" :value="form.project_id" @change="form.project_id = ($event.target as HTMLSelectElement).value">
-        <option v-for="project in projects" :key="project.id" :value="project.id">{{ project.name }} · {{ project.mode === 'read_write' ? '读写' : '只读' }}</option>
-      </select>
-      <button class="icon-button small-button" aria-label="创建新项目" title="添加项目" @click="emit('add-project')"><AppIcon name="plus" :size="17" /></button>
-      <span class="composer-project-spacer" />
-      <span class="muted small path-hint">仅访问授权的工作目录</span>
-    </div>
-    <div class="composer-toolbar">
+    <div class="composer-control-bar">
       <div class="kind-buttons" role="group" aria-label="执行类型">
         <button class="kind-button" :class="{ chosen: form.kind === 'read_summary' }" :aria-pressed="form.kind === 'read_summary'" @click="setKind('read_summary')"><AppIcon name="document" :size="16" />读取摘要</button>
         <button class="kind-button" :class="{ chosen: form.kind === 'edit_file' }" :disabled="readOnly" :aria-pressed="form.kind === 'edit_file'" @click="setKind('edit_file')"><AppIcon name="edit" :size="16" />写入文件</button>
       </div>
-      <span class="muted small shortcut">⌘ ↵ 提交</span>
+      <div class="composer-project">
+        <label class="sr-only" for="project-select">项目</label>
+        <select id="project-select" :value="form.project_id" @change="form.project_id = ($event.target as HTMLSelectElement).value">
+          <option v-for="project in projects" :key="project.id" :value="project.id">{{ project.name }} · {{ project.mode === 'read_write' ? '读写' : '只读' }}</option>
+        </select>
+        <button class="icon-button small-button" aria-label="创建新项目" title="添加项目" @click="emit('add-project')"><AppIcon name="plus" :size="17" /></button>
+      </div>
     </div>
+    <label class="sr-only" for="task-objective">任务目标</label>
+    <textarea id="task-objective" v-model="form.objective" placeholder="描述要完成的任务…" maxlength="2000" rows="3" @keydown.meta.enter="submit" @keydown.ctrl.enter="submit" />
+    <div v-if="form.kind === 'read_summary'" class="optional-read-path"><AppIcon name="document" :size="15" /><label for="read-relative-path">读取路径 <span class="muted">可选</span></label><input id="read-relative-path" v-model="form.relative_path" placeholder="README.md · 不填则读取项目简报" maxlength="512" autocomplete="off" /></div>
     <div v-if="form.kind === 'edit_file'" class="edit-fields">
       <div v-if="readOnly" class="inline-note warning-note"><AppIcon name="lock" :size="15" />此项目为只读。请切换到有写入权限的项目，或保持只读任务。</div>
       <div class="field">
@@ -91,12 +83,12 @@ function submit() {
       <span class="source-pill"><AppIcon name="document" :size="12" />项目已授权目录</span>
       <span class="muted small">以简报执行读取任务，不修改原文件。</span>
     </div>
-    <div class="inline-note live-budget-note"><AppIcon name="shield" :size="15" /><span><strong>Live 默认关闭。</strong>此处只提交 budget_policy 上限，不会选择或启动付费 Provider，也不代表已具备 Live 执行能力；真实执行仍以中心能力、授权和明确配置为准。</span></div>
     <BudgetPolicyFields v-model="budgetDraft" v-model:enabled="budgetEnabled" id-prefix="new-ticket-budget" :disabled="busy" />
+    <div class="inline-note live-budget-note"><AppIcon name="shield" :size="15" /><span>此处只提交 budget_policy 上限，不会选择或启动付费 Provider；真实执行仍以中心能力、授权和明确配置为准。</span></div>
     <div v-if="!isNew" class="inline-note composer-existing"><AppIcon name="activity" :size="16" />你正在查看一个已创建的任务。请在下方检查状态，或从右上角新建任务。</div>
     <p v-if="error || (localError && form.objective)" class="form-error" role="alert">{{ error || localError }}</p>
     <div class="composer-submit">
-      <span class="muted small">创建后仍为待执行，直到获得匹配的执行授权。</span>
+      <span class="muted small">创建后等待匹配的执行授权。<kbd class="shortcut">⌘ ↵</kbd></span>
       <button class="button primary submit-button" :disabled="busy || !!localError" title="" @click="submit">
         <span v-if="busy" class="spinner" /><AppIcon v-else name="send" :size="16" />{{ busy ? '正在创建…' : '开始任务' }}
       </button>

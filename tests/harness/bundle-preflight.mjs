@@ -15,9 +15,9 @@ let failures = 0; let passed = 0
 async function prepareDependency() {
   const root = join(syntheticDependency, '@deepseek-ai/schemastery')
   await mkdir(root, { recursive: true })
-  await writeFile(join(root, 'package.json'), JSON.stringify({ name: '@deepseek-ai/schemastery', version: '3.19.0', type: 'module', exports: './index.js' }))
+  await writeFile(join(root, 'package.json'), JSON.stringify({ name: '@deepseek-ai/schemastery', version: '3.20.0', type: 'module', exports: './index.js' }))
   await cp(fileURLToPath(new URL('./fixtures/preflight-schema-stub.mjs', import.meta.url)), join(root, 'index.js'))
-  for (const [name, version] of [['@deepseek-ai/dsh-home-paths', '0.2.2-rc.5'], ['@deepseek-ai/cosmokit', '1.9.0'], ['zod', '4.6.6']]) {
+  for (const [name, version] of [['@deepseek-ai/dsh-home-paths', '0.3.0-rc.1'], ['@deepseek-ai/cosmokit', '1.10.0'], ['zod', '4.6.6']]) {
     const target = join(syntheticDependency, ...name.split('/'))
     await mkdir(target, { recursive: true })
     await writeFile(join(target, 'package.json'), JSON.stringify({ name, version, type: 'module' }))
@@ -115,6 +115,9 @@ try {
   await rejects('missing declared source rejected without fallback export filter', async (root) => {
     await rm(join(root, 'lib/coordinator.js'))
   }, 'missing_relative_import:lib/coordinator.js')
+  await rejects('dynamic import JSON options cannot conceal an undeclared external package', async (root) => {
+    await writeFile(join(root, 'lib/undeclared-options-import.js'), "export async function read() { return import('@loom/undeclared-options-import/package.json', { with: { type: 'json' } }) }\n")
+  }, 'undeclared_external_import:@loom/undeclared-options-import')
   await rejects('duplicate patch ids rejected before import', async (root) => {
     const patch = await readFile(join(root, 'cordis.patch.yml'), 'utf8')
     await writeFile(join(root, 'cordis.patch.yml'), patch.replace(/^(?=- insert:)/m, '# synthetic duplicate\n').replace('id: loom-local-node', 'id: loom-local-node-and-second-block'))

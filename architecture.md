@@ -595,7 +595,7 @@ Schema14在现有 `artifacts` 增加可空 `code_evidence_json`，只为这一�
 
 生产路由不再写死某个 Stub。注册 descriptor、不可变请求与 fresh heartbeat 必须对同一 bounded provider/model 一致，并由公开 `ctx.llm.listProviders/listModels/resolveModelInfo/prepareCall` 观察核实。Runtime 准备同一路由时检查冻结 config、文本模态和 adapter 事实；准备动作不执行 stream，真正文本仍由普通 Agent Session followup、assistant message 与 turn/end 证明。Artifact 的 `loom.model-ref.v1` 继续绑定来源、provider/model、Grant、输出 byte hash 和会话观察。缺少精确 descriptor、placement、公开 adapter、模态或 Grant 时必须拒绝，不能改选“看起来可用”的模型。
 
-DSH 插件使用公开 `engines.dsh` 语义范围与运行时能力声明共同协商，而不是 RC 版本白名单。当前范围为 `>=0.2.2-rc.3 <0.3.0-0`，同时要求实际 Agent create/resume/get/list、Session event 和上述 LLM surface；缺能力或版本不兼容明确失败，证据仍记录真实 host_version 与 `dsh-session-log` 协议。能力声明不产生 Grant，semver 可接受也不替代目标版本的实际回归。
+DSH 插件使用公开 `engines.dsh` 语义范围与运行时能力声明共同协商，而不是 RC 版本白名单。当前范围为 `>=0.3.0-rc.1 <0.4.0-0`（面向 `0.3.0-rc.1` 起的新版宿主，不再兼容 `0.2.x`），同时要求实际 Agent create/resume/get/list、Session event 和上述 LLM surface；缺能力或版本不兼容明确失败，证据仍记录真实 host_version 与 `dsh-session-log` 协议。能力声明不产生 Grant，semver 可接受也不替代目标版本的实际回归。
 
 `model_text_tasks` 默认关闭。真实运行与历史 fixture 的限制见 [tests/harness/MODEL_TEXT.md](tests/harness/MODEL_TEXT.md)。通用 Registry 生命周期、模型安装/下载/激活、实际模型质量、外部付费 Provider 和跨机推理仍未由此证明；下面的 catalog 只表达 SDK 元数据，不是 Grant 或实际 Artifact 的替代品。
 

@@ -9,6 +9,8 @@ import { LocalFileDispatcher } from './lib/file-dispatcher.js'
 import { DshAdapter } from './lib/dsh-adapter.js'
 import { DshDispatcher } from './lib/dsh-dispatcher.js'
 import { HostCredentialBroker, loadCredentialKey } from './lib/credential-broker.js'
+import { readHostService, supportedDshHostVersion } from './lib/host-compatibility.js'
+import { canonical } from './src/util.js'
 
 export const name = 'loom-local-node'
 export const inject = ['agents', 'sessionPersistence', 'tools', 'llm', 'typert']
@@ -41,53 +43,179 @@ export const Config = z.object({
   request_timeout_ms: z.number().step(1).min(100).max(65_000).default(15_000),
 }).volatile()
 
+async function loadDshHostManifest(specifier) {
+  if (specifier === '@deepseek-ai/dsh/package.json') return import('@deepseek-ai/dsh/package.json', { with: { type: 'json' } })
+  if (specifier === '@deepseek-ai/dsh-typert-protocol/package.json') return import('@deepseek-ai/dsh-typert-protocol/package.json', { with: { type: 'json' } })
+  if (specifier === '@deepseek-ai/dsh-home-paths/package.json') return import('@deepseek-ai/dsh-home-paths/package.json', { with: { type: 'json' } })
+  throw Object.assign(new Error('Unsupported DSH host manifest specifier'), { code: 'invalid_dsh_host_manifest' })
+}
 
-export async function apply(ctx, values) {
+/** Resolve only declared Host packages. Never infer a version from this plugin's own package. */
+export async function resolveDshHostVersion(loadManifest = loadDshHostManifest) {
+  let missing
+  for (const specifier of ['@deepseek-ai/dsh/package.json', '@deepseek-ai/dsh-typert-protocol/package.json', '@deepseek-ai/dsh-home-paths/package.json']) {
+    try {
+      const manifest = await loadManifest(specifier)
+      const version = manifest?.default?.version
+      if (typeof version !== 'string') throw Object.assign(new Error('DSH host manifest does not declare a version'), { code: 'invalid_dsh_host_manifest' })
+      return supportedDshHostVersion(version)
+    } catch (error) {
+      if (error?.code !== 'ERR_MODULE_NOT_FOUND') throw error
+      missing = error
+    }
+  }
+  throw Object.assign(new Error('Unable to resolve a DSH host version from the declared host packages'), {
+    code: 'dsh_host_version_unresolved', cause: missing,
+  })
+}
+
+export async function apply(ctx, values, options = {}) {
   const readConfig = () => isVolatile(values) ? values.get() : typeof values?.get === 'function' ? values.get() : values
   const config = readConfig()
+  let acceptedConfigFingerprint = canonical(config)
   if (!config.enabled || !config.allow_workers || config.executor === 'unsupported') console.info('[loom-local-node] Worker disabled in configuration.')
   const { LoomNodeConnection, configuredStatus } = await import('./lib/connection-controller.js')
-  const { LocalNodeRunner } = await import('./src/runner.js')
-  const controller = new LoomNodeConnection(ctx, values, undefined,
-    { heartbeat: () => controller.runtimeHeartbeat },
-    config => configuredStatus(config, controller.runtimeHeartbeat))
+  const startWorker = options.startWorker || workerEffect
+  const schedule = options.setTimeout || setTimeout
+  const unschedule = options.clearTimeout || clearTimeout
+  const retryInitialMs = options.retryInitialMs ?? 2000
+  const retryMaxMs = options.retryMaxMs ?? 30_000
   let disposeCurrent
-  const update = async () => {
-    if (disposeCurrent) await disposeCurrent()
+  let retryTimer = null
+  let retryFailures = 0
+  let generation = 0
+  let queue = Promise.resolve()
+  let destroyed = false
+  let activeAbort = null
+  let reconnectTask = null
+  let controller
+
+  const cancelRetry = () => {
+    if (retryTimer !== null) unschedule(retryTimer)
+    retryTimer = null
+  }
+  const reportStartupFailure = (error) => {
+    controller.recordWorker(null, {
+      state: 'failed', stage: 'worker', code: error?.code || 'worker_start_failed',
+      ...(Number.isSafeInteger(error?.status) ? { status: error.status } : {}),
+      message: error?.message || error,
+    })
+    console.error('[loom-local-node] Worker startup failed', controller.runtimeError)
+  }
+  const scheduleRetry = (ticket) => {
+    const exponential = retryInitialMs * (2 ** Math.min(Math.max(retryFailures - 1, 0), 8))
+    const delay = Math.min(retryMaxMs, exponential)
+    const timer = schedule(() => {
+      if (retryTimer === timer) retryTimer = null
+      if (destroyed || generation !== ticket) return
+      void updateQueue({ automatic: true })
+    }, delay)
+    timer?.unref?.()
+    retryTimer = timer
+  }
+  const update = async (ticket) => {
+    if (destroyed || ticket !== generation) return
+    if (disposeCurrent) {
+      const dispose = disposeCurrent
+      disposeCurrent = undefined
+      await dispose()
+    }
+    if (destroyed || ticket !== generation) return
     controller.resetWorker()
     const current = readConfig()
+    acceptedConfigFingerprint = canonical(current)
     if (!current.enabled || !current.allow_workers || current.executor === 'unsupported') return
     controller.workerStarting()
+    const workerAbort = new AbortController()
+    activeAbort = workerAbort
+    let startupError
     disposeCurrent = ctx.effect(async () => {
       try {
-        return await workerEffect(ctx, current, controller)
+        return await startWorker(ctx, current, controller, { signal: workerAbort.signal })
       } catch (error) {
-        if (!destroyed) controller.recordWorker(null, { state: 'failed', stage: 'worker', code: error?.code || 'worker_start_failed', message: error?.message || error })
-        console.error('[loom-local-node] Worker startup failed', error)
+        startupError = error
       }
     }, 'loom-current-worker')
     await disposeCurrent
+    if (activeAbort === workerAbort) activeAbort = null
+    if (!startupError) return
+    await disposeCurrent()
+    disposeCurrent = undefined
+    if (destroyed || ticket !== generation) return
+    retryFailures++
+    reportStartupFailure(startupError)
+    if (isTemporaryWorkerStartError(startupError)) scheduleRetry(ticket)
   }
-  let queue = Promise.resolve()
-  let destroyed = false
-  const updateQueue = () => {
-    queue = queue.then(update).catch(error => {
-      controller.recordWorker(null, { state: 'failed', stage: 'worker', code: 'worker_start_failed', message: error?.message || error })
-      console.error('[loom-local-node] configuration update failed', error)
+  const updateQueue = ({ automatic = false } = {}) => {
+    if (destroyed) return queue
+    const ticket = ++generation
+    cancelRetry()
+    activeAbort?.abort(new Error('Loom Worker restart superseded'))
+    if (!automatic) retryFailures = 0
+    queue = queue.then(() => update(ticket)).catch(error => {
+      if (destroyed || ticket !== generation) return
+      reportStartupFailure(error)
     })
     return queue
   }
+  const onReconnect = () => {
+    const current = readConfig()
+    if (!current.enabled || !current.allow_workers || current.executor === 'unsupported') return configuredStatus(current, null)
+    if (destroyed) return { state: 'unavailable', code: 'reconnect_unavailable' }
+    if (reconnectTask) return reconnectTask
+    const task = (async () => {
+      await updateQueue()
+      return controller.getConnectionStatus()
+    })()
+    reconnectTask = task.finally(() => { if (reconnectTask) reconnectTask = null })
+    return reconnectTask
+  }
+  controller = new LoomNodeConnection(ctx, values, undefined,
+    { heartbeat: () => controller.runtimeHeartbeat },
+    config => configuredStatus(config, controller.runtimeHeartbeat), { onReconnect })
   return ctx.effect(async () => {
-    ctx.on('loader/volatile-update', () => { void updateQueue() })
+    ctx.on('loader/volatile-update', () => {
+      const fingerprint = canonical(readConfig())
+      if (fingerprint === acceptedConfigFingerprint) return
+      acceptedConfigFingerprint = fingerprint
+      void updateQueue()
+    })
     await updateQueue()
     return async () => {
       destroyed = true
+      generation++
+      cancelRetry()
+      activeAbort?.abort(new Error('Loom plugin disposed'))
       await queue
-      if (disposeCurrent) await disposeCurrent()
+      if (disposeCurrent) {
+        const dispose = disposeCurrent
+        disposeCurrent = undefined
+        await dispose()
+      }
     }
   })
 }
-export async function workerEffect(ctx, config, nodeConnection) {
+
+function isTemporaryWorkerStartError(error) {
+  const seen = new Set()
+  let current = error
+  while (current && typeof current === 'object' && !seen.has(current) && seen.size < 4) {
+    seen.add(current)
+    if (Number.isSafeInteger(current.status)) {
+      if ([408, 425].includes(current.status) || current.status >= 500) return true
+      if (current.status >= 400) return false
+    }
+    const code = String(current.code || '').toUpperCase()
+    if (['ECONNREFUSED', 'ENOTFOUND', 'ECONNRESET', 'ETIMEDOUT', 'EAI_AGAIN', 'EHOSTUNREACH', 'ENETUNREACH', 'EPIPE', 'UND_ERR_CONNECT_TIMEOUT'].includes(code)) return true
+    if (/^(?:INVALID_|MISSING_DSH_CAPABILITY$|INCOMPATIBLE_DSH_|ENROLLMENT_)/.test(code)) return false
+    const message = String(current.message || '').toLowerCase()
+    if (/fetch failed|econnrefused|enotfound|econnreset|etimedout|eai_again|timed[ -]?out|timeout|socket hang up/.test(message)) return true
+    current = current.cause
+  }
+  return error?.retryable === true && error?.status !== 429
+}
+
+export async function workerEffect(ctx, config, nodeConnection, { signal } = {}) {
   if (!config.enabled) return
   if (!config.allow_workers || config.executor === 'unsupported') {
     console.info('[loom-local-node] Worker disabled in configuration.')
@@ -108,10 +236,11 @@ export async function workerEffect(ctx, config, nodeConnection) {
     loop = await runLocalDshPlugin(config, {
       createClient: undefined,
       localDispatcher: (conf, runner) => new LocalFileDispatcher(runner),
-    }, { onHeartbeat: (nodeId) => nodeConnection?.recordWorker(nodeId) })
+    }, { signal, onHeartbeat: (nodeId, error) => nodeConnection?.recordWorker(nodeId, error) })
   } else if (config.executor === 'dsh') {
       // Optional dynamic service detection keeps an absent Agent surface an error, never simulated execution.
-      if (!ctx.agents || typeof ctx.agents.get !== 'function') throw new Error('Unsupported DSH executor: verified ctx.agents service is not mounted')
+      const agents = readHostService(ctx, 'agents')
+      if (!agents || typeof agents.get !== 'function') throw new Error('Unsupported DSH executor: verified ctx.agents service is not mounted')
       let delegationAgentSetup
       if (config.delegation_tools === 'scoped_fixture') {
         const module = await import('@loom/dsh-fixture-stub-provider/delegation').catch((error) => {
@@ -130,10 +259,10 @@ export async function workerEffect(ctx, config, nodeConnection) {
       }
       // Record the selected Host's exact declared version; never reuse the
       // old fixture version in a new installation's public Session evidence.
-      const hostInfo = await import('@deepseek-ai/dsh/package.json', { with: { type: 'json' } })
+      const hostVersion = await resolveDshHostVersion()
       const adapter = new DshAdapter(ctx, { allowCreation: config.allow_dsh_agent_creation,
         agentSessionId: config.agent_session_id, snapshotDir: config.artifact_dir,
-        sessionMapPath: `${config.state_dir}/dsh-session-map.json`, hostVersion: hostInfo.default.version,
+        sessionMapPath: `${config.state_dir}/dsh-session-map.json`, hostVersion,
         requirePublicCapabilities: true,
         allowBoundedFixtureEffects: config.bounded_fixture_effects,
         delegationAgentSetup, fixtureCodeTools })
@@ -148,7 +277,7 @@ export async function workerEffect(ctx, config, nodeConnection) {
         loop = await runLocalDshPlugin(config, {
           createClient: undefined,
           localDispatcher: (conf, runner) => new DshDispatcher(runner, adapter, conf, new LocalFileDispatcher(runner), { broker }),
-        }, { onHeartbeat: (nodeId) => nodeConnection?.recordWorker(nodeId) })
+        }, { signal, onHeartbeat: (nodeId, error) => nodeConnection?.recordWorker(nodeId, error) })
       }
       if (config.credential_broker_tasks === 'dsh_records') {
         // The optional injection is scoped to the broker. Other normal Local

@@ -168,7 +168,7 @@ export async function evaluatePreflight(env = process.env) {
   const missingRuntime = ['DSH_NODE_EXECUTABLE', 'DSH_INSTALL_DIR'].filter(name => !nonblank(env[name]))
   if (env.DSH_PROFILE !== 'desktop') missingRuntime.push('DSH_PROFILE=desktop (installation identity only, not the launched Profile)')
   live.push(condition('runtime', 'Verified installed DSH runtime facts', missingRuntime, {
-    installed_cli_contract: '@deepseek-ai/dsh 0.2.2-rc.5 inspected through dsh-doc',
+    installed_cli_contract: '@deepseek-ai/dsh >=0.3.0-rc.1 <0.4.0-0 (target 0.3.0-rc.1)',
     launched_profile: profile || null,
   }))
   const budget = budgetFromEnvironment(env)

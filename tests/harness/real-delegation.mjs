@@ -162,7 +162,7 @@ try {
     protocol: 'loom.node.v1', node_id: identity.node_id, installation_id: identity.installation_id, request_id: randomUUID(),
     ticket_id: childTicketId, assignment_id: childId, lease_epoch: child.assignments[0].lease_epoch,
     kind: 'session_link', content: 'Attempted source substitution',
-    session_ref: { harness: 'dsh', session_id: childSessionId, protocol: 'dsh-session-log', host_api: '0.2.2-rc.3', observed_seq: 0, delegated_from: forgedRef },
+    session_ref: { harness: 'dsh', session_id: childSessionId, protocol: 'dsh-session-log', host_api: '0.3.0-rc.1', observed_seq: 0, delegated_from: forgedRef },
   }, { token: identity.token }), (error) => Number(error.status) >= 400 && Number(error.status) < 500)
   assert.equal((await admin.get(`/api/v1/tickets/${childTicketId}`)).messages.length, beforeForgery, 'A forged source relation must never persist a delegation Session link')
   await sleep(1800)

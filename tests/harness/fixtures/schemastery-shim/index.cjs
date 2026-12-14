@@ -7,7 +7,7 @@ if (!anchor || !anchor.includes('/dsh/node_modules/@deepseek-ai/dsh')) {
 const { createRequire } = require('node:module')
 const installed = createRequire(anchor + '/package.json')
 const manifest = installed('@deepseek-ai/schemastery/package.json')
-if (manifest.name !== '@deepseek-ai/schemastery' || manifest.version !== '3.19.0') {
+if (manifest.name !== '@deepseek-ai/schemastery' || manifest.version !== '3.20.0') {
   throw new Error('Test shim would forward to an unexpected Schemastery package')
 }
 module.exports = installed('@deepseek-ai/schemastery')

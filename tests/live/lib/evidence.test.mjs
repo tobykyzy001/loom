@@ -27,7 +27,7 @@ function candidate() {
     read_evidence: {
       schema: 'loom.read-provenance.v2', tool: 'read', call_id: 'ordinary-call', call_seq: 9,
       result_id: 'ordinary-result', result_seq: 10,
-      session: { session_id: expected.sessionId, protocol: 'dsh-session-log', harness: 'dsh', host_api: '0.2.2-rc.5', observed_seq: 13 },
+      session: { session_id: expected.sessionId, protocol: 'dsh-session-log', harness: 'dsh', host_api: '0.3.0-rc.1', observed_seq: 13 },
       assignment: link, relative_path: expected.relativePath, sha256: expected.sha256, size_bytes: expected.sizeBytes,
       read_observed: true, result_complete: true, raw_artifact_published: false, summary_sha256: sha256(summary),
     },
@@ -66,7 +66,7 @@ function codeCandidate() {
   const sessionId = 'c774fd84-9496-45e8-862d-ba6c1cb74c6d'
   const link = { ticket_id: ticketId, assignment_id: assignmentId, lease_id: 'lease-code', lease_epoch: 1, attempt: 1,
     grant_id: 'grant-code', grant_digest: 'd'.repeat(64), project_binding_id: 'binding-code' }
-  const session = { session_id: sessionId, protocol: 'dsh-session-log', harness: 'dsh', host_api: '0.2.2-rc.5', observed_seq: 10 }
+  const session = { session_id: sessionId, protocol: 'dsh-session-log', harness: 'dsh', host_api: '0.3.0-rc.1', observed_seq: 10 }
   const change = { schema: 'loom.code-provenance.v2', kind: 'worktree_change', call_id: 'edit', call_seq: 2, result_id: 'edit-result', result_seq: 3,
     session: { ...session, observed_seq: 4 }, assignment: link, relative_path: 'src/message.js', head_oid: 'a'.repeat(40),
     baseline_sha256: sha256(baselineBytes), baseline_size_bytes: baselineBytes.length, final_sha256: sha256(finalBytes), final_size_bytes: finalBytes.length,
