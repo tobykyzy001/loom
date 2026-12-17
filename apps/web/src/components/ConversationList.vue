@@ -22,7 +22,7 @@ const emit = defineEmits<{ select: [id: string]; create: []; 'toggle-collapse': 
       :title="conversation.title"
       @click="emit('select', conversation.id)">
       <span class="conversation-list-item-top"><strong>{{ conversation.title }}</strong><span class="status-badge neutral" :data-status-kind="conversation.status === 'active' ? 'active' : conversation.status">{{ conversation.status === 'active' ? '活跃（active）' : `归档（${conversation.status}）` }}</span></span>
-      <span class="mono conversation-list-id">{{ conversation.id }}</span>
+      <span class="mono conversation-list-id ellipsis-id" :title="conversation.id">{{ conversation.id }}</span>
     </button>
     <div v-if="!busy && !conversations.length" class="conversation-list-empty">尚无会话。点击 + 创建主会话。</div>
     <p v-if="error" class="form-error" role="alert">{{ error }}</p>

@@ -34,14 +34,25 @@ watch(() => props.detail?.turns.at(-1)?.sequence, () => {
   const latest = props.detail?.turns.at(-1)
   if (latest?.role === 'user' && latest.content.trim() === content.value.trim()) content.value = ''
 })
+function formatCapability(cap: unknown): string {
+  if (typeof cap === 'string') return cap
+  if (cap && typeof cap === 'object') {
+    const record = cap as Record<string, unknown>
+    for (const key of ['kind', 'name', 'capability', 'id']) {
+      if (typeof record[key] === 'string' && record[key]) return record[key] as string
+    }
+    return JSON.stringify(cap)
+  }
+  return String(cap)
+}
 const roster = computed(() => props.nodes.flatMap(node => {
   if (node.revoked_at || node.status === 'offline' || node.freshness?.includes('stale')) return []
-  const workers = (node as LoomNode & { workers?: Array<{ worker_id?: string; harness_kind?: string; capabilities?: string[]; status?: string }> }).workers ?? []
-  if (!workers.length) return [{ id: node.id, name: node.name ?? node.id, workers: [{ worker_id: 'worker 未知', harness_kind: 'harness 未知', capabilities: node.capabilities?.map(item => typeof item === 'string' ? item : JSON.stringify(item)) ?? [] }] }]
-  return [{ id: node.id, name: node.name ?? node.id, workers: workers.filter(worker => worker.status !== 'offline') }]
+  const workers = (node as LoomNode & { workers?: Array<{ worker_id?: string; harness_kind?: string; capabilities?: unknown[]; status?: string }> }).workers ?? []
+  if (!workers.length) return [{ id: node.id, name: node.name ?? node.id, workers: [{ worker_id: 'worker 未知', harness_kind: 'harness 未知', capabilities: node.capabilities?.map(formatCapability) ?? [] }] }]
+  return [{ id: node.id, name: node.name ?? node.id, workers: workers.filter(worker => worker.status !== 'offline').map(worker => ({ ...worker, capabilities: worker.capabilities?.map(formatCapability) ?? [] })) }]
 }))
 const onlineWorkerCount = computed(() => roster.value.reduce((total, node) => total + node.workers.length, 0))
-const rosterCollapsed = ref(false)
+const rosterCollapsed = ref(true)
 const runs = computed(() => props.detail?.dispatch_runs ?? [])
 const runFor = (id: string | null): DispatchRun | undefined => runs.value.find(run => run.id === id)
 const turnRun = (id: string | null): DispatchRun | undefined => runFor(id)
@@ -81,13 +92,12 @@ function submit() {
         <label class="sr-only" for="conversation-message">会话目标</label>
         <textarea id="conversation-message" v-model="content" rows="3" maxlength="16000" placeholder="描述目标；发送只生成 capability_report 或 proposed 分发草案…" @keydown.meta.enter.prevent="submit" @keydown.ctrl.enter.prevent="submit" />
         <div class="chat-composer-toolbar chat-composer-options">
-          <label for="conversation-project">项目<select id="conversation-project" v-model="projectId"><option value="">不指定（使用会话默认）</option><option v-for="project in projects" :key="project.id" :value="project.id">{{ project.name }} · {{ project.mode }}</option></select></label>
-          <label for="conversation-planner">规划<select id="conversation-planner" v-model="plannerMode"><option value="auto">自动（auto · 默认零网络）</option><option value="capability_heuristic">能力启发式（heuristic / capability_heuristic · 零网络）</option><option value="gemini_live">Gemini Live（gemini_live · 服务端配置）</option></select></label>
-          <button class="button secondary conversation-manual-handoff" type="button" @click="emit('manual-mode')">转人工精确审查</button>
+          <label for="conversation-project"><span>项目</span><select id="conversation-project" v-model="projectId"><option value="">不指定（使用会话默认）</option><option v-for="project in projects" :key="project.id" :value="project.id">{{ project.name }} · {{ project.mode }}</option></select></label>
+          <label for="conversation-planner"><span>规划</span><select id="conversation-planner" v-model="plannerMode"><option value="auto">自动（auto · 默认零网络）</option><option value="capability_heuristic">能力启发式（heuristic / capability_heuristic · 零网络）</option><option value="gemini_live">Gemini Live（gemini_live · 服务端配置）</option></select></label>
         </div>
         <p class="chat-composer-note">默认零网络；gemini_live 缺配置或网络错误会原样显示服务端错误。发送不会自动批准。</p>
         <p v-if="error" class="form-error" role="alert">{{ error }}</p>
-        <div class="chat-composer-submit"><span class="muted">Enter 换行 · ⌘/Ctrl + Enter 发送</span><button class="button primary" type="submit" :disabled="busy || !content.trim() || detail.conversation.status !== 'active'"><AppIcon name="send" :size="16" />{{ busy ? '正在生成提案…' : '发送并生成提案' }}</button></div>
+        <div class="chat-composer-submit"><span class="muted">Enter 换行 · ⌘/Ctrl + Enter 发送</span><div class="chat-composer-actions"><button class="button secondary small-button conversation-manual-handoff" type="button" @click="emit('manual-mode')">转人工精确审查</button><button class="button primary" type="submit" :disabled="busy || !content.trim() || detail.conversation.status !== 'active'"><AppIcon name="send" :size="16" />{{ busy ? '正在生成提案…' : '发送并生成提案' }}</button></div></div>
       </form>
     </template>
   </section>
