@@ -112,10 +112,16 @@ defineExpose({ setEnrollment })
 
 <template>
   <section class="page-view">
-    <div class="page-title">
-      <span class="eyebrow">YOUR LOCAL NETWORK</span>
-      <h1>你的设备，你的边界。</h1>
-      <p>注册只是身份的第一步。在线、被信任与拥有任务授权，是三件不同的事。</p>
+    <div class="page-header-bar">
+      <div class="page-title">
+        <span class="eyebrow">YOUR LOCAL NETWORK</span>
+        <h1>你的设备，你的边界。</h1>
+        <p>注册只是身份的第一步。在线、被信任与拥有任务授权，是三件不同的事。</p>
+      </div>
+      <div class="page-header-stats" aria-label="节点概况">
+        <span class="status-badge active">在线 {{ onlineCount(nodes) }}</span>
+        <span class="status-badge neutral">已注册 {{ nodes.length }}</span>
+      </div>
     </div>
     <div class="device-summary">
       <div class="summary-number"><strong>{{ onlineCount(nodes) }}</strong><span>当前在线节点</span></div>
@@ -203,14 +209,17 @@ defineExpose({ setEnrollment })
       </div>
     </div>
     <ModelInventorySection :inventory="inventory" :loading="inventoryLoading" :error="inventoryError" @refresh="emit('refresh-inventory')" />
-    <div class="callout onboarding-pipeline">
-      <div class="pipeline-heading"><span class="pipeline-symbol"><AppIcon name="help" :size="19" /></span><div><strong>需要添加设备？</strong><p>把身份注册、目录绑定与最小授权分开完成，每一步都保留明确边界。</p></div></div>
-      <div class="pipeline-steps">
-        <article><h3><span>01</span><span aria-hidden="true">·</span>节点配对注册</h3><p>在 Local Node / DSH Loom Plugin 填写 Concierge 根地址（例如 <code>http://127.0.0.1:8787</code>，不加 /api/v1）和这里的一次性配对码完成首次身份注册。</p></article>
-        <article><h3><span>02</span><span aria-hidden="true">·</span>项目目录绑定</h3><p>注册后在项目页核对主机上报路径并绑定 Worker 与精确安装身份。</p></article>
-        <article><h3><span>03</span><span aria-hidden="true">·</span>最小范围授权</h3><p>再在权限页创建 Grant，明确读写或模型调用边界。</p></article>
+    <details class="onboarding-disclosure" :open="nodes.length === 0">
+      <summary>需要添加设备？三步完成配对、绑定与最小授权</summary>
+      <div class="callout onboarding-pipeline">
+        <div class="pipeline-heading"><span class="pipeline-symbol"><AppIcon name="help" :size="19" /></span><div><strong>需要添加设备？</strong><p>把身份注册、目录绑定与最小授权分开完成，每一步都保留明确边界。</p></div></div>
+        <div class="pipeline-steps">
+          <article><h3><span>01</span><span aria-hidden="true">·</span>节点配对注册</h3><p>在 Local Node / DSH Loom Plugin 填写 Concierge 根地址（例如 <code>http://127.0.0.1:8787</code>，不加 /api/v1）和这里的一次性配对码完成首次身份注册。</p></article>
+          <article><h3><span>02</span><span aria-hidden="true">·</span>项目目录绑定</h3><p>注册后在项目页核对主机上报路径并绑定 Worker 与精确安装身份。</p></article>
+          <article><h3><span>03</span><span aria-hidden="true">·</span>最小范围授权</h3><p>再在权限页创建 Grant，明确读写或模型调用边界。</p></article>
+        </div>
       </div>
-    </div>
+    </details>
   </section>
 </template>
 

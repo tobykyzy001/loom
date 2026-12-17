@@ -84,7 +84,7 @@ function submit() {
       <span class="muted small">以简报执行读取任务，不修改原文件。</span>
     </div>
     <BudgetPolicyFields v-model="budgetDraft" v-model:enabled="budgetEnabled" id-prefix="new-ticket-budget" :disabled="busy" />
-    <div class="inline-note live-budget-note"><AppIcon name="shield" :size="15" /><span>此处只提交 budget_policy 上限，不会选择或启动付费 Provider；真实执行仍以中心能力、授权和明确配置为准。</span></div>
+    <div class="inline-note live-budget-note" :class="{ 'is-collapsed': !budgetEnabled }"><AppIcon name="shield" :size="15" /><span>此处只提交 budget_policy 上限，不会选择或启动付费 Provider；真实执行仍以中心能力、授权和明确配置为准。</span></div>
     <div v-if="!isNew" class="inline-note composer-existing"><AppIcon name="activity" :size="16" />你正在查看一个已创建的任务。请在下方检查状态，或从右上角新建任务。</div>
     <p v-if="error || (localError && form.objective)" class="form-error" role="alert">{{ error || localError }}</p>
     <div class="composer-submit">

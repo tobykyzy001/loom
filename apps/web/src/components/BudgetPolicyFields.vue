@@ -39,7 +39,7 @@ function update(key: keyof BudgetPolicyDraft, event: Event) {
 </script>
 
 <template>
-  <fieldset class="budget-policy-fields" :disabled="disabled">
+  <fieldset class="budget-policy-fields" :class="{ 'is-collapsed': !enabled }" :data-enabled="enabled ? 'true' : 'false'" :disabled="disabled">
     <div class="budget-policy-heading">
       <div>
         <strong>预算护栏</strong>
@@ -75,7 +75,8 @@ function update(key: keyof BudgetPolicyDraft, event: Event) {
 </template>
 
 <style scoped>
-.budget-policy-fields { min-width: 0; margin: 12px 0 0; padding: 10px 12px; border: 1px solid var(--border-subtle); border-radius: var(--radius-md); background: var(--bg-subtle); }
+.budget-policy-fields { min-width: 0; margin: 12px 0 0; padding: 10px 12px; border: 1px solid var(--border-subtle); border-radius: var(--radius-md); background: var(--bg-subtle); transition: background 0.15s, border-color 0.15s; }
+.budget-policy-fields.is-collapsed { margin-top: 8px; padding: 6px 4px; border-color: transparent; background: transparent; }
 .budget-policy-heading { display: flex; justify-content: space-between; gap: 12px; align-items: center; }
 .budget-policy-heading > div { display: flex; gap: 8px; align-items: baseline; flex-wrap: wrap; }
 .budget-policy-heading strong { color: var(--text-primary); font-size: 13px; font-weight: 600; }

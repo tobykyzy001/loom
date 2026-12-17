@@ -25,6 +25,12 @@ export function statusToneFor(status: string): string {
   return (statusTone as Record<string, string>)[status] ?? 'waiting'
 }
 
+/** Precise domain status kind for visual hooks; never introduces a new tone class. */
+export type StatusKind = TicketStatus | 'cancel_requested' | 'proposed' | 'ready' | 'wall_unknown' | 'revoked' | 'synthetic'
+export function statusKindFor(status: string): string {
+  return status || 'unknown'
+}
+
 export function formatTime(value?: string, full = false): string {
   if (!value) return '尚未记录'
   const date = new Date(value)

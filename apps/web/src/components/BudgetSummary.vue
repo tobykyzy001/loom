@@ -22,7 +22,7 @@ function costLimit(value?: string): string { return value === undefined ? '未�
 <template>
   <section v-if="budget || usage" class="budget-summary" aria-labelledby="budget-summary-heading">
     <div class="budget-summary-heading"><div><span class="eyebrow">READ-ONLY USAGE / BUDGET</span><h2 id="budget-summary-heading">实际用量与预算上限</h2></div><span v-if="usage?.cost_source" class="status-badge neutral">{{ usage.cost_source }}</span></div>
-    <dl class="budget-summary-grid">
+    <dl class="budget-summary-grid budget-summary-grid--compact">
       <div><dt>Token</dt><dd><strong>{{ actualCount(tokenTotal) }}</strong><span>/ {{ limitCount(budget?.max_tokens_per_ticket) }}</span><small>输入 {{ actualCount(usage?.input_tokens) }} · 输出 {{ actualCount(usage?.output_tokens) }}</small></dd></div>
       <div><dt>Tool Turn</dt><dd><strong>{{ actualCount(usage?.tool_turns) }}</strong><span>/ {{ limitCount(budget?.max_tool_turns) }}</span><small>本 Ticket 实际工具轮次</small></dd></div>
       <div><dt>Retry</dt><dd><strong>{{ actualCount(usage?.retries) }}</strong><span>/ {{ limitCount(budget?.max_retries) }}</span><small>本 Ticket 已计重试次数</small></dd></div>
@@ -42,6 +42,9 @@ function costLimit(value?: string): string { return value === undefined ? '未�
 .budget-summary-heading h2 { color: var(--text-primary, var(--ink)); font-size: 15px; line-height: 1.4; margin-top: 5px; }
 .budget-summary-heading .status-badge { max-width: 100%; border: 1px solid var(--neutral-border, #e5e7eb); border-radius: 999px; color: var(--neutral-fg, #374151); background: var(--neutral-bg, #f3f4f6); font-size: 12px; overflow-wrap: anywhere; white-space: normal; }
 .budget-summary-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; margin: 15px 0 0; }
+.budget-summary-grid--compact { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.budget-summary-grid--compact .daily-budget { grid-column: auto; }
+@media (max-width: 720px) { .budget-summary-grid--compact { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 .budget-summary-grid > div { padding: 12px; border: 1px solid var(--border-subtle, var(--line)); border-radius: 8px; background: var(--bg-surface, #fff); min-width: 0; }
 .budget-summary-grid .daily-budget { grid-column: 1 / -1; }
 .budget-summary-grid dt { color: var(--text-secondary, var(--muted)); font-size: 12px; line-height: 1.5; }

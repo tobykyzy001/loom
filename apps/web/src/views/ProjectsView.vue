@@ -38,7 +38,7 @@ function sourceLabel(inventory: ProjectInventory): string {
 </script>
 
 <template>
-  <section class="page-view"><div class="page-title"><span class="eyebrow">YOUR WORK DIRECTORIES</span><h1>项目有位置，授权有范围。</h1><p>这里是受控的工作目录，不是通往整台机器的钥匙。</p></div>
+  <section class="page-view"><div class="page-header-bar"><div class="page-title"><span class="eyebrow">YOUR WORK DIRECTORIES</span><h1>项目有位置，授权有范围。</h1><p>这里是受控的工作目录，不是通往整台机器的钥匙。</p></div><div class="page-header-stats"><span class="status-badge neutral">{{ projects.length }} 个项目</span></div></div>
     <p v-if="notice" class="inline-note" role="status"><AppIcon name="check" :size="16" /><span>{{ notice }}</span><button class="text-link" @click="emit('create-grant')">前往权限页<AppIcon name="arrow" :size="14" /></button></p>
     <div class="projects-toolbar"><span class="muted small">{{ projects.length }} 个已注册项目</span><button class="button primary" @click="emit('add')"><AppIcon name="plus" :size="16" />添加项目</button></div>
     <EmptyState v-if="!projects.length" class="card" icon="projects" title="从一个真实项目开始" description="输入你已有的目录，并选择最小访问范围。空空的工作空间，不需要用示例填满。"><button class="button primary" @click="emit('add')"><AppIcon name="plus" :size="16" />创建第一个项目</button></EmptyState>

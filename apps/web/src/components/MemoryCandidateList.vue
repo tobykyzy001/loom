@@ -65,12 +65,16 @@ watch(() => props.candidates, rows => {
     <div v-if="skillSourceRefs(candidate.source_refs).length" class="memory-source"><span class="muted tiny">已关联 {{ skillSourceRefs(candidate.source_refs).length }} 个任务来源</span><button class="text-link" @click="emit('source', skillSourceRefs(candidate.source_refs)[0])">查看最早来源 Ticket <AppIcon name="arrow" :size="13" /></button></div>
     <p v-if="memoryProvenance(candidate) === 'legacy'" class="muted tiny">旧手工候选；仅供显式审阅，没有“来自真实 Ticket”的复用证明。</p>
     <template v-if="['pending','later'].includes(candidate.status)">
-      <div class="button-row">
-        <button class="button primary" :disabled="busy" @click="emit('review', candidate, 'accept')">审阅后保存</button>
-        <button v-if="canEditMemoryCandidate(candidate) && editingId !== candidate.id" class="button secondary" :disabled="busy" @click="edit(candidate)">编辑候选</button>
-        <button class="button secondary" :disabled="busy" @click="emit('review', candidate, 'never')">不再建议</button>
-        <button v-if="candidate.status === 'pending'" class="button secondary" :disabled="busy" @click="emit('review', candidate, 'later')">稍后审阅</button>
-        <button class="button secondary" :disabled="busy" @click="emit('review', candidate, 'reject')">拒绝来源建议</button>
+      <div class="button-row candidate-actions">
+        <div class="candidate-actions-primary button-row">
+          <button class="button primary" :disabled="busy" @click="emit('review', candidate, 'accept')">审阅后保存</button>
+          <button v-if="canEditMemoryCandidate(candidate) && editingId !== candidate.id" class="button secondary" :disabled="busy" @click="edit(candidate)">编辑候选</button>
+        </div>
+        <div class="candidate-actions-secondary button-row">
+          <button class="button secondary" :disabled="busy" @click="emit('review', candidate, 'never')">不再建议</button>
+          <button v-if="candidate.status === 'pending'" class="button secondary" :disabled="busy" @click="emit('review', candidate, 'later')">稍后审阅</button>
+          <button class="button secondary" :disabled="busy" @click="emit('review', candidate, 'reject')">拒绝来源建议</button>
+        </div>
       </div>
     </template>
     <div v-else-if="candidate.status === 'accepted'" class="button-row">
@@ -108,6 +112,9 @@ watch(() => props.candidates, rows => {
 .candidate-editor textarea { width: 100%; min-width: 0; color: var(--text-primary, var(--ink)); background: var(--bg-surface, var(--card)); border-color: var(--border-strong, #d1d5db); border-radius: var(--radius-md, 8px); font-size: 14px; }
 .candidate-editor .small { color: var(--text-tertiary, var(--faint)); font-size: 12px; line-height: 1.5; }
 .button-row { gap: 8px; margin-top: 14px; }
+.candidate-actions-primary,
+.candidate-actions-secondary { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.candidate-actions-secondary { margin-top: 10px; padding-top: 10px; border-top: 1px dashed var(--border-subtle); }
 .button-row .button { font-size: 13px; white-space: normal; }
 .button-row > .tiny { color: var(--text-tertiary, var(--faint)); font-size: 12px; line-height: 1.5; }
 .memory-source { display: flex; gap: 10px; align-items: center; justify-content: space-between; flex-wrap: wrap; margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--border-subtle, var(--line)); }

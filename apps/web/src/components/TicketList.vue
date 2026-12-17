@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
 import type { Project, Ticket, TicketStatus } from '../api/types'
-import { projectName, statusLabel, statusToneFor as statusTone } from '../lib/format'
+import { projectName, statusKindFor, statusLabel, statusToneFor as statusTone } from '../lib/format'
 import AppIcon from './AppIcon.vue'
 
 const props = defineProps<{ tickets: Ticket[]; projects: Project[]; selectedId?: string | null }>()
@@ -25,7 +25,7 @@ const openCount = computed(() => props.tickets.filter(t => t.status === 'waiting
     </div>
     <div v-if="visible.length" class="ticket-scroll">
       <button v-for="ticket in visible" :key="ticket.id" class="ticket-item" :class="{ current: selectedId === ticket.id }" @click="emit('select', ticket.id)">
-        <div class="ticket-item-top"><span class="status-badge" :class="statusTone(ticket.status)"><span class="status-dot" />{{ statusLabel(ticket.status) }}</span><span class="muted tiny">#{{ ticket.id.slice(0, 6) }}</span></div>
+        <div class="ticket-item-top"><span class="status-badge" :class="statusTone(ticket.status)" :data-status-kind="statusKindFor(ticket.status)"><span class="status-dot" />{{ statusLabel(ticket.status) }}</span><span class="muted tiny">#{{ ticket.id.slice(0, 6) }}</span></div>
         <p>{{ ticket.objective }}</p>
         <div class="ticket-item-meta"><span><AppIcon name="projects" :size="12" />{{ projectName(projects, ticket.project_id) }}</span><span class="muted">{{ ticket.kind === 'edit_file' ? '写入' : ticket.kind === 'model_text' ? '文本模型' : '读取' }}</span></div>
       </button>

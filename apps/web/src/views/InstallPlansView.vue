@@ -31,7 +31,7 @@ function operationType(target: InstallTarget): 'apply' | 'rollback' | null {
 
 <template>
   <section class="page-view install-plans-view">
-    <div class="page-title"><span class="eyebrow">SYNTHETIC INVENTORY ONLY</span><h1>先审阅计划，再核对证据。</h1><p>只支持合成 Inventory 的 Bare 候选包。这里没有任何真实主机安装、SSH、Grant 或 Profile 变更操作。</p></div>
+    <div class="page-header-bar"><div class="page-title"><span class="eyebrow">SYNTHETIC INVENTORY ONLY</span><h1>先审阅计划，再核对证据。</h1><p>只支持合成 Inventory 的 Bare 候选包。这里没有任何真实主机安装、SSH、Grant 或 Profile 变更操作。</p></div><div class="page-header-stats"><span class="status-badge neutral" :data-status-kind="plans.length ? 'synthetic' : 'cancelled'">{{ plans.length }} 份计划</span></div></div>
     <div class="plans-policy"><AppIcon name="shield" :size="18" /><div><strong>合成审阅 · 非真机部署</strong><p>{{ policy && policy.fixture_reporting ? '服务端已显式启用 fixture 报告：只记录测试提供的观察，不代表真实节点反馈。' : 'fixture 报告当前关闭。仅可审阅计划，无法记录健康观察或回滚结果。' }}</p></div><span class="status-badge" :class="policy?.fixture_reporting ? 'waiting' : 'neutral'">{{ policy?.fixture_reporting ? '模拟模式（服务端允许）' : '仅审阅' }}</span></div>
     <p v-if="error" class="inline-note danger-note" role="alert">{{ error }}</p>
     <article class="card plan-draft">
@@ -161,7 +161,6 @@ function operationType(target: InstallTarget): 'apply' | 'rollback' | null {
 .observation-history { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-top: 14px; }
 .observation-tag { padding: 4px 7px; color: var(--warning-fg, #92400e); background: var(--warning-bg, #fffbeb); border: 1px solid var(--warning-border, #fde68a); border-radius: 4px; font-size: 12px; line-height: 1.45; }
 .observation-history .tiny { color: var(--text-tertiary, var(--faint)); font-size: 12px; line-height: 1.5; }
-.status-badge.synthetic { color: var(--warning-fg, #92400e); background: var(--warning-bg, #fffbeb); }
 .inline-note,
 .install-target > .small { color: var(--text-secondary, var(--muted)); font-size: 12px; line-height: 1.55; }
 @media (max-width: 520px) {

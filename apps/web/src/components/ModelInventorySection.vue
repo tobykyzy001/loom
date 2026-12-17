@@ -73,8 +73,6 @@ function findingTime(observation: ModelCatalogObservation, index: number): strin
 .catalog-provider { color: var(--text-primary); font-size: 14.5px; font-weight: 600; line-height: 1.5; overflow-wrap: anywhere; word-break: break-word; }
 .catalog-row .status-badge,
 .finding-row .status-badge { flex-shrink: 0; font-family: var(--font-sans); font-size: 12px; }
-.catalog-row .status-badge.synthetic,
-.finding-row .status-badge.synthetic { color: var(--warning-fg); background: var(--warning-bg); border: 1px solid var(--warning-border); }
 .catalog-facts { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; margin: 14px 0 0; }
 .catalog-facts > div { padding: 11px; background: var(--bg-surface); border: 1px solid var(--border-subtle); border-radius: var(--radius-sm); font-size: 12px; line-height: 1.55; }
 .catalog-facts dt { color: var(--text-tertiary); font-size: 12px; }

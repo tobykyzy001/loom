@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { nextTick, onBeforeUnmount, reactive, ref, watch } from 'vue'
+import { nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import type { ProjectMode } from '../api/types'
 import AppIcon from './AppIcon.vue'
 
@@ -17,7 +17,7 @@ function onKeydown(event: KeyboardEvent) {
     if (!event.shiftKey && document.activeElement === focusable.at(-1)) { event.preventDefault(); focusable[0].focus() }
   }
 }
-document.addEventListener('keydown', onKeydown)
+onMounted(() => document.addEventListener('keydown', onKeydown))
 onBeforeUnmount(() => document.removeEventListener('keydown', onKeydown))
 watch(() => props.busy, value => { if (value === false) void nextTick(() => nameInput.value?.focus()) }, { immediate: true })
 </script>

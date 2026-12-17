@@ -53,7 +53,7 @@ function badge(status: string) { return status === 'verified' ? 'success' : stat
 
 <template>
   <section class="page-view skills-view">
-    <div class="page-title"><span class="eyebrow">REVIEW REAL REPLAY PROOF</span><h1>让证据带你审阅 Skill。</h1><p>来自真实普通 read_summary 任务的有限回放。候选、记忆和已保存证明分开查看；保存 Skill 不产生常驻执行权。</p></div>
+    <div class="page-header-bar"><div class="page-title"><span class="eyebrow">REVIEW REAL REPLAY PROOF</span><h1>让证据带你审阅 Skill。</h1><p>来自真实普通 read_summary 任务的有限回放。候选、记忆和已保存证明分开查看；保存 Skill 不产生常驻执行权。</p></div><div class="page-header-stats"><span class="status-badge waiting" :data-status-kind="entries.length ? 'waiting_approval' : 'cancelled'">{{ pending.length }} 个待审阅</span><span class="status-badge neutral" :data-status-kind="accepted.length ? 'succeeded' : 'cancelled'">{{ accepted.length }} 个已保存</span></div></div>
     <div class="skill-policy"><AppIcon name="shield" :size="19" /><p>{{ data?.policy || '仅展示 bounded exact read_summary 回放证据；不提供 Skill 运行、安装、Agent 或通用工作流。' }}</p><button class="button secondary refresh-skills" :disabled="loading || busy" @click="emit('refresh')"><AppIcon name="refresh" :size="15" />{{ loading ? '正在刷新…' : '刷新' }}</button></div>
     <div v-if="error" class="inline-note danger-note" role="alert">{{ error }}</div>
     <EmptyState v-if="loading && !data" icon="sparkle" title="正在读取证据" description="无自动回放或启动操作。" />

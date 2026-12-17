@@ -3,6 +3,12 @@ import { state } from './core'
 
 export type { WorkspaceState } from './core'
 export { reconnect } from './auth'
+export {
+  conversationState, selectedConversationRun, loadConversations, loadSelectedConversation,
+  refreshConversations, selectConversation, selectConversationRun, createConversation,
+  sendConversationMessage, approveConversationRun, discardConversationRun, cancelConversationRun,
+  startConversationPolling, stopConversationPolling, invalidateConversationReads,
+} from './conversations'
 export { createPlanDraft, editPlanDraft, discardPlanDraft, confirmPlanDraft, planOperationError } from './plans'
 export { readPreferences, updatePreferences } from './preferences'
 export {

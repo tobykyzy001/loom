@@ -293,33 +293,36 @@ function submitReviewed() {
     <div class="section-heading"><h2 id="source-work-heading">受限 Web Source</h2><span class="eyebrow">SOURCE / USER MESSAGE</span></div>
     <p class="muted small">仅记录已认证 Web Source 的消息。打开、读取与记录都不会创建 Ticket、Grant、Assignment 或 Artifact。</p>
     <p class="mono small">Source: {{ sourceKey }} · exact client thread: {{ threadId }}</p>
-    <label for="source-message">用户消息 <span class="muted">完整原文，服务端保存后不写入浏览器持久存储</span></label>
-    <textarea id="source-message" v-model="content" rows="5" maxlength="16000" autocomplete="off" :disabled="opening || recording || busy" />
-    <p class="hint">受限两句入口：先记录“读取 input.txt”等明确相对路径，再记录“用 Grant &lt;完整ID&gt;”。授权句只能接续同 thread 的紧贴上一条读取句，仍须你在下方二次确认；不会自动选第一个 Grant 或扩大权限。</p>
-    <div class="button-row">
-      <button class="button secondary" :disabled="opening || busy" @click="openThread">打开单 Source / thread</button>
-      <button class="button secondary" :disabled="recording || opening || busy" @click="recordMessage">{{ recording ? '正在记录…' : '记录完整消息（不创建 Ticket）' }}</button>
-    </div>
-    <p v-if="formError" class="form-error" role="alert">{{ formError }}</p>
-    <section v-if="thread" aria-label="此 Source thread 的有界消息">
-      <h3>此 thread 的消息 <span class="count-pill">{{ thread.events.length }}</span></h3>
-      <p class="hint">Source event 可见性与 Ticket Activity 过滤独立；这里不使用全局轮询，也不把私有接收记录渲染到 Ticket 活动。</p>
-      <article v-for="event in thread.events" :key="event.id" class="source-event-card">
-        <pre>{{ event.content }}</pre>
-        <span class="mono tiny">{{ event.id }} · sequence {{ event.source_sequence }}</span>
-        <span v-if="event.ticket_id" class="warning-note">未验证的历史接收关联（{{ event.ticket_id }}），不是任务授权。</span>
-        <button class="button secondary small-button" @click="summarize(event)">基于此消息创建摘要</button>
-        <button v-if="event.task_ticket_id" class="text-link" @click="summarize(event)">复查原 Source Work Spec / 精确 duplicate</button>
-        <button v-if="event.task_ticket_id" class="text-link" @click="emit('open-ticket', event.task_ticket_id)">打开独立任务：{{ event.task_ticket_id }}</button>
-      </article>
-      <p v-if="!thread.events.length" class="muted small">此 thread 尚无已记录消息。</p>
+    <section class="source-step-section source-step-recording" aria-label="步骤 01 消息记录">
+      <h3 class="source-step-heading"><span>01</span> 消息记录与历史流</h3>
+      <label for="source-message">用户消息 <span class="muted">完整原文，服务端保存后不写入浏览器持久存储</span></label>
+      <textarea id="source-message" v-model="content" rows="4" maxlength="16000" autocomplete="off" :disabled="opening || recording || busy" />
+      <p class="hint">受限两句入口：先记录“读取 input.txt”等明确相对路径，再记录“用 Grant &lt;完整ID&gt;”。授权句只能接续同 thread 的紧贴上一条读取句，仍须你在下方二次确认；不会自动选第一个 Grant 或扩大权限。</p>
+      <div class="button-row">
+        <button class="button secondary" :disabled="opening || busy" @click="openThread">打开单 Source / thread</button>
+        <button class="button secondary" :disabled="recording || opening || busy" @click="recordMessage">{{ recording ? '正在记录…' : '记录完整消息（不创建 Ticket）' }}</button>
+      </div>
+      <section v-if="thread" class="source-event-scroll" aria-label="此 Source thread 的有界消息">
+        <h3>此 thread 的消息 <span class="count-pill">{{ thread.events.length }}</span></h3>
+        <p class="hint">Source event 可见性与 Ticket Activity 过滤独立；这里不使用全局轮询，也不把私有接收记录渲染到 Ticket 活动。</p>
+        <article v-for="event in thread.events" :key="event.id" class="source-event-card">
+          <pre>{{ event.content }}</pre>
+          <span class="mono tiny">{{ event.id }} · sequence {{ event.source_sequence }}</span>
+          <span v-if="event.ticket_id" class="warning-note">未验证的历史接收关联（{{ event.ticket_id }}），不是任务授权。</span>
+          <button class="button secondary small-button" @click="summarize(event)">基于此消息创建摘要</button>
+          <button v-if="event.task_ticket_id" class="text-link" @click="summarize(event)">复查原 Source Work Spec / 精确 duplicate</button>
+          <button v-if="event.task_ticket_id" class="text-link" @click="emit('open-ticket', event.task_ticket_id)">打开独立任务：{{ event.task_ticket_id }}</button>
+        </article>
+        <p v-if="!thread.events.length" class="muted small">此 thread 尚无已记录消息。</p>
+      </section>
+      <aside v-if="recordedEvent" class="source-recorded-state" aria-live="polite" role="status">
+        已接收 Source event <span class="mono tiny">{{ recordedEvent.id }}</span>：delivery_stage={{ recordedEvent.delivery_stage }}，task_created=false，permission_granted=false。尚未创建 Ticket、Grant、Assignment 或 Artifact。需由此消息另行明确选择 read_summary、文件、Grant 与 Node/Worker。
+      </aside>
     </section>
-    <aside v-if="recordedEvent" class="source-recorded-state" aria-live="polite" role="status">
-      已接收 Source event <span class="mono tiny">{{ recordedEvent.id }}</span>：delivery_stage={{ recordedEvent.delivery_stage }}，task_created=false，permission_granted=false。尚未创建 Ticket、Grant、Assignment 或 Artifact。需由此消息另行明确选择 read_summary、文件、Grant 与 Node/Worker。
-    </aside>
+    <p v-if="formError" class="form-error" role="alert">{{ formError }}</p>
     <p v-if="!eligibleGrants.length" class="form-error" role="alert">没有可同时验证 Project、非 auto Node、Worker、Binding 和 read 操作的未撤销 Grant。请先在权限页建立真实授权；此处不会新建 Grant。</p>
-    <section class="source-review-card" aria-labelledby="source-review-heading" :data-selected-event="submittedEvent?.id">
-      <h3 id="source-review-heading">明确选择并检查 read_summary</h3>
+    <section class="source-step-section source-review-card" aria-labelledby="source-review-heading" :data-selected-event="submittedEvent?.id">
+      <h3 id="source-review-heading"><span class="source-step-index">02</span> 明确选择并检查 read_summary</h3>
       <p class="hint">只有再次确认后才会向 Ticket API 提交。Project / Grant / Node / Worker 必须来自同一已公开授权，不能混搭。</p>
       <p v-if="intentMessage" class="hint" role="status" data-testid="consecutive-source-intent">{{ intentMessage }}</p>
       <label for="source-grant">现有精确读取 Grant <span class="muted">必选</span></label>
@@ -346,22 +349,29 @@ function submitReviewed() {
     </section>
     <section v-if="showResult && receipt" class="source-receipt" aria-live="polite">
       <h3>{{ receipt.duplicate ? '返回同一已授权 Ticket（duplicate）' : '已受理，不代表任务完成' }}</h3>
-      <span class="status-badge" :class="statusToneFor(showResult.status)">{{ statusLabel(showResult.status) }}</span>
+      <span class="status-badge" :class="statusToneFor(showResult.status)" :data-status-kind="showResult.status">{{ statusLabel(showResult.status) }}</span>
       <p class="mono">Ticket {{ showResult.id }} · Task digest {{ receipt.task_digest }}</p>
       <p class="hint">task_created={{ receipt.task_created }}；linked_existing_authorized_ticket={{ receipt.linked_existing_authorized_ticket }}。无全局刷新或全局轮询；running / waiting_approval 均不显示为完成。</p>
     </section>
-    <button class="text-link" @click="emit('closed')">关闭 Source 面板</button>
+    <div class="source-panel-footer">
+      <button class="text-link" @click="emit('closed')">关闭 Source 面板</button>
+    </div>
   </section>
 </template>
 
 <style scoped>
-.source-work-panel { display: grid; gap: 13px; }
+.source-work-panel { display: grid; gap: 14px; }
 .source-work-panel textarea, .source-work-panel input, .source-work-panel select { width: 100%; box-sizing: border-box; }
-.source-event-card { padding: 12px 0; border-top: 1px solid var(--line); display: grid; gap: 8px; }
+.source-step-section { display: grid; gap: 10px; padding: 14px; border: 1px solid var(--border-subtle); border-radius: var(--radius-md); background: var(--bg-subtle); }
+.source-step-heading { display: flex; align-items: center; gap: 8px; }
+.source-step-index { display: inline-flex; align-items: center; justify-content: center; padding: 2px 7px; border-radius: var(--radius-pill); background: var(--brand-soft); color: var(--brand); font-family: var(--font-mono); font-size: var(--text-xs); font-weight: 600; }
+.source-event-scroll { max-height: 240px; overflow-y: auto; padding-right: 4px; }
+.source-event-card { padding: 12px 0; border-top: 1px solid var(--border-subtle); display: grid; gap: 8px; }
 .source-event-card pre { white-space: pre-wrap; overflow-wrap: anywhere; margin: 0; font: inherit; }
-.source-review-card, .source-receipt { border: 1px solid var(--line); border-radius: 8px; padding: 16px; display: grid; gap: 12px; }
+.source-review-card, .source-receipt { border: 1px solid var(--border-subtle); border-radius: var(--radius-md); background: var(--bg-surface); padding: 16px; display: grid; gap: 12px; }
 .source-scope-confirmation { margin: 0; display: grid; gap: 9px; }
 .source-scope-confirmation > div { display: grid; grid-template-columns: minmax(125px, 35%) 1fr; gap: 8px; }
 .source-scope-confirmation dd { margin: 0; overflow-wrap: anywhere; }
-.tiny { font-size: 11px; }
+.source-panel-footer { position: sticky; bottom: calc(-1 * var(--space-6, 24px)); z-index: 2; padding: 12px 0 4px; background: var(--bg-surface); border-top: 1px solid var(--border-subtle); }
+.tiny { font-size: var(--text-xs); }
 </style>

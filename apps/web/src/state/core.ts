@@ -61,7 +61,7 @@ export function rethrowCredentialFailure(error: unknown): void {
   if (error instanceof ApiError && (error.status === 401 || error.code === 'credential_epoch_changed')) throw error
 }
 
-const writesNeedingCredentials = new Set(['project', 'composer', 'source-write', 'ticket-write', 'grant-write', 'node-write', 'memory-write', 'binding-write', 'skill-write', 'plan-write', 'enrollment', 'capability-evaluate'])
+const writesNeedingCredentials = new Set(['project', 'composer', 'source-write', 'conversation-write', 'dispatch-write', 'ticket-write', 'grant-write', 'node-write', 'memory-write', 'binding-write', 'skill-write', 'plan-write', 'enrollment', 'capability-evaluate'])
 
 function writeNeedsCredentials(key: string): boolean {
   // A preference read must still run against the authenticated server even when

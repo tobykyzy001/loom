@@ -1,6 +1,8 @@
 export const TOKEN_KEY = 'loom.client-token'
 export const TICKET_KEY = 'loom.selected-ticket'
 export const PAGE_KEY = 'loom.selected-page'
+/** Only a local selection hint. Conversation payloads and authority never use this key. */
+export const CONVERSATION_KEY = 'loom.selected-conversation'
 const PREF_PREFIX = 'loom.preferences:'
 
 export function localRead(key: string): string | null {

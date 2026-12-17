@@ -7,7 +7,7 @@ import { formatTime, reportStatusTone, reportStatusLabel, safeJson } from '../li
 import AppIcon from './AppIcon.vue'
 import EmptyState from './EmptyState.vue'
 
-const props = defineProps<{ ticket: Ticket | null; audit: AuditEntry[]; expanded: boolean; preferences: Preferences; preferencesBusy?: boolean; auditError?: string }>()
+const props = defineProps<{ ticket: Ticket | null; audit: AuditEntry[]; expanded: boolean; preferences: Preferences; preferencesBusy?: boolean; auditError?: string; onlineNodes?: number; totalNodes?: number; pendingApprovals?: number; pendingReconcile?: number }>()
 const emit = defineEmits<{ save: [expanded: boolean, sender: string]; 'open-ticket': [ticketId: string] }>()
 const tab = ref<'activity' | 'collaboration' | 'audit'>('activity')
 const localExpanded = ref(props.expanded)
@@ -30,7 +30,13 @@ const senders = computed(() => [...new Set(collaborations.value.map(item => item
       <button :class="{ selected: tab === 'collaboration' }" role="tab" :aria-selected="tab === 'collaboration'" @click="tab = 'collaboration'">协作</button>
       <button :class="{ selected: tab === 'audit' }" role="tab" :aria-selected="tab === 'audit'" @click="tab = 'audit'">审计</button>
     </div>
-    <div v-if="!ticket" class="activity-intro"><span class="mini-brand"><AppIcon name="activity" :size="19" /></span><h3>保持清晰，随时可查</h3><p>重要进展、执行者和证据在这里展开。我们默认只显示关键阶段。</p><div class="activity-principles"><span><i class="status-dot active" />状态来自结构化报告</span><span><i class="status-dot success" />产物可追溯，不靠口头承诺</span></div></div>
+    <div v-if="!ticket" class="activity-intro"><span class="mini-brand"><AppIcon name="activity" :size="19" /></span><h3>保持清晰，随时可查</h3><p>重要进展、执行者和证据在这里展开。我们默认只显示关键阶段。</p><div class="activity-principles"><span><i class="status-dot active" />状态来自结构化报告</span><span><i class="status-dot success" />产物可追溯，不靠口头承诺</span></div>
+      <div v-if="onlineNodes !== undefined || totalNodes !== undefined" class="activity-overview-capsules" aria-label="工作空间只读状态概览">
+        <span class="status-badge neutral" data-status-kind="online">在线节点 {{ onlineNodes ?? 0 }} / {{ totalNodes ?? 0 }}</span>
+        <span class="status-badge waiting" data-status-kind="waiting_approval">待审批 {{ pendingApprovals ?? 0 }}</span>
+        <span class="status-badge waiting" data-status-kind="reconciling">待对账 {{ pendingReconcile ?? 0 }}</span>
+      </div>
+    </div>
     <template v-else>
       <section v-if="ticket.assignments?.length" class="worker-card">
         <div class="worker-heading"><span class="worker-avatar"><AppIcon name="sparkle" :size="19" /></span><div><h3>{{ ticket.assignments.at(-1)?.worker_id || '已分配执行者' }}</h3><p>{{ ticket.assignments.at(-1)?.node_id }}<span class="online-small" /></p></div><span class="status-badge neutral">Attempt {{ ticket.attempt }}</span></div>
