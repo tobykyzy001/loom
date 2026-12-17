@@ -217,7 +217,7 @@ function requestApprove(decision: 'approve' | 'reject') {
 .ticket-detail .status-badge.waiting { color: var(--warning-fg, #92400e); background: var(--warning-bg, #fffbeb); border-color: var(--warning-border, #fde68a); }
 .ticket-detail .status-badge.danger { color: var(--danger-fg, #991b1b); background: var(--danger-bg, #fef2f2); border-color: var(--danger-border, #fecaca); }
 .ticket-detail .status-badge .status-dot { background: currentColor; }
-.ticket-detail > h1 { color: var(--text-primary, var(--ink)); font-size: 26px; line-height: 1.3; letter-spacing: -.02em; font-weight: 650; }
+.ticket-detail > h1 { color: var(--text-primary, var(--ink)); font-size: 20px; line-height: 1.35; letter-spacing: -.015em; font-weight: 600; }
 .detail-meta { gap: 9px 14px; color: var(--text-secondary, var(--muted)); font-size: 13px; line-height: 1.55; }
 .detail-meta > span { min-width: 0; max-width: 100%; overflow-wrap: anywhere; word-break: break-word; }
 .ticket-detail .inline-note { color: var(--text-secondary, var(--muted)); border-color: var(--border-subtle, var(--line)); background: var(--bg-subtle, #f8f9fb); font-size: 13px; overflow-wrap: anywhere; }
@@ -360,7 +360,7 @@ function requestApprove(decision: 'approve' | 'reject') {
 @media (max-width: 680px) {
   .detail-top { row-gap: 9px; }
   .detail-top > .muted { margin-left: 0; font-size: 12px; }
-  .ticket-detail > h1 { font-size: 24px; }
+  .ticket-detail > h1 { font-size: 19px; }
   .detail-actions { align-items: stretch; }
   .next-action-card { padding: 16px; }
   .next-action-card h3 { font-size: 15px; }

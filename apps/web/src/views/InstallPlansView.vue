@@ -2,7 +2,9 @@
 import { ref } from 'vue'
 import AppIcon from '../components/AppIcon.vue'
 import EmptyState from '../components/EmptyState.vue'
+import ConsolePageHeader from '../components/ConsolePageHeader.vue'
 import { fixtureComponent, installFixtureHosts, installStatusText } from '../lib/installPlan'
+import { shortId } from '../lib/format'
 import type { InstallOutcome, InstallPlan, InstallPlanPolicy, InstallTarget } from '../api/types'
 
 const props = defineProps<{ plans: InstallPlan[]; policy: InstallPlanPolicy | null; loading?: boolean; busy?: boolean; error?: string; readError?: string }>()
@@ -31,8 +33,13 @@ function operationType(target: InstallTarget): 'apply' | 'rollback' | null {
 
 <template>
   <section class="page-view install-plans-view">
-    <div class="page-header-bar"><div class="page-title"><span class="eyebrow">SYNTHETIC INVENTORY ONLY</span><h1>先审阅计划，再核对证据。</h1><p>只支持合成 Inventory 的 Bare 候选包。这里没有任何真实主机安装、SSH、Grant 或 Profile 变更操作。</p></div><div class="page-header-stats"><span class="status-badge neutral" :data-status-kind="plans.length ? 'synthetic' : 'cancelled'">{{ plans.length }} 份计划</span></div></div>
-    <div class="plans-policy"><AppIcon name="shield" :size="18" /><div><strong>合成审阅 · 非真机部署</strong><p>{{ policy && policy.fixture_reporting ? '服务端已显式启用 fixture 报告：只记录测试提供的观察，不代表真实节点反馈。' : 'fixture 报告当前关闭。仅可审阅计划，无法记录健康观察或回滚结果。' }}</p></div><span class="status-badge" :class="policy?.fixture_reporting ? 'waiting' : 'neutral'">{{ policy?.fixture_reporting ? '模拟模式（服务端允许）' : '仅审阅' }}</span></div>
+    <ConsolePageHeader title="部署" :count="`${plans.length} 份计划`" note="只支持合成 Inventory 的 Bare 候选包；不涉及真实主机安装、SSH、Grant 或 Profile 变更">
+      <template #actions>
+        <span class="status-indicator" :data-status="policy?.fixture_reporting ? 'proposed' : 'cancelled'" data-status-kind="synthetic">{{ policy?.fixture_reporting ? '模拟模式（服务端允许）' : '仅审阅' }}</span>
+        <button class="button secondary" :disabled="loading || busy" @click="emit('refresh')"><AppIcon name="refresh" :size="14" />刷新</button>
+      </template>
+    </ConsolePageHeader>
+    <p class="plans-policy">{{ policy && policy.fixture_reporting ? '合成审阅 · 非真机部署：服务端已显式启用 fixture 报告，只记录测试提供的观察，不代表真实节点反馈。' : '合成审阅 · 非真机部署：fixture 报告当前关闭。仅可审阅计划，无法记录健康观察或回滚结果。' }}</p>
     <p v-if="error" class="inline-note danger-note" role="alert">{{ error }}</p>
     <article class="card plan-draft">
       <div class="section-heading"><h2>选择合成 Inventory</h2><span class="muted tiny">固定静态清单，不扫描任何机器</span></div>
@@ -41,19 +48,18 @@ function operationType(target: InstallTarget): 'apply' | 'rollback' | null {
       <div class="draft-footer"><span class="muted small">只创建可审阅计划；不会创建 Ticket、Grant、节点或安装任何对象。</span><button class="button primary" :disabled="busy || !selected.size" @click="emit('create', [...selected])">检查计划创建影响<AppIcon name="arrow" :size="15" /></button></div>
     </article>
 
-    <div class="plans-list-heading"><h2>已有审阅计划 <span class="count-pill">{{ plans.length }}</span></h2><button class="button secondary" :disabled="loading || busy" @click="emit('refresh')"><AppIcon name="refresh" :size="14" />刷新</button></div>
     <div v-if="readError && plans.length" class="inline-note warning-note" role="status">刷新未完成：{{ readError }}。下面是上一次顺利取得的历史内容，不保证实时有效。</div>
     <EmptyState v-if="loading && !plans.length" icon="sparkle" title="正在读取计划" description="仅读取，不自动创建计划或连接目标。" />
     <EmptyState v-else-if="readError && !plans.length" icon="warning" title="无法读取合成计划" :description="readError"><button class="button secondary" @click="emit('refresh')">重试读取</button></EmptyState>
     <EmptyState v-else-if="!plans.length" icon="document" title="还没有合成审阅计划" description="从上面的受控 Inventory 创建第一份工作计划。它不会产生真实部署或授权。" />
 
     <article v-for="plan in plans" :key="plan.id" class="card install-plan-card" :data-plan-id="plan.id" :data-plan-digest="plan.plan_digest">
-      <div class="plan-card-heading"><div><span class="eyebrow">合成审阅 · 非真机部署</span><h2>{{ plan.id }}</h2></div><span class="status-badge neutral">v{{ plan.version }} · {{ plan.proof_kind }}</span></div>
+      <div class="plan-card-heading"><div><span class="eyebrow">合成审阅 · 非真机部署</span><h2 :title="plan.id">{{ shortId(plan.id) }}</h2></div><span class="status-badge neutral">v{{ plan.version }} · {{ plan.proof_kind }}</span></div>
       <p class="plan-provenance">{{ plan.source }} · {{ plan.authorization_revision }}</p>
       <dl v-if="plan.component.source_manifest_sha256" class="plan-digest"><dt>本地manifest与binary已只读核验（未安装）</dt><dd class="wrap-value mono-pill">manifest SHA-256: {{ plan.component.source_manifest_sha256 }}。这是创建时bytes与Mach-O arm64的对应，不是将来的持续安装或权限证明。</dd></dl>
-      <dl class="plan-digest"><dt>不可变计划摘要</dt><dd class="wrap-value mono-pill">{{ plan.plan_digest }}</dd></dl>
+      <dl class="plan-digest"><dt>不可变计划摘要</dt><dd class="wrap-value mono-pill" :title="plan.plan_digest">{{ shortId(plan.plan_digest) }}</dd></dl>
       <div class="install-targets"><article v-for="target in plan.targets" :key="target.id" class="install-target" :data-target-id="target.id" :data-status="target.status">
-        <div class="target-heading"><div><h3>{{ target.host_key }} <span class="muted small">{{ target.os }}/{{ target.arch }}</span></h3><code class="target-id wrap-value mono-pill">{{ target.id }}</code></div><span class="status-badge" :class="mode(target.status)">{{ installStatusText(target.status) }}</span></div>
+        <div class="target-heading"><div><h3>{{ target.host_key }} <span class="muted small">{{ target.os }}/{{ target.arch }}</span></h3><code class="target-id wrap-value mono-pill" :title="target.id">{{ shortId(target.id) }}</code></div><span class="status-badge" :class="mode(target.status)">{{ installStatusText(target.status) }}</span></div>
         <div class="version-line"><span>基线 <code>{{ target.baseline_version }}</code></span><AppIcon name="arrow" :size="14" /><span>候选 <code>{{ target.requested_version }}</code></span><span>当前记录 <code>{{ target.current_version }}</code></span></div>
         <div v-if="target.current_operation_id" class="operation-line">操作引用 <code class="wrap-value mono-pill">{{ target.current_operation_id }}</code></div>
         <p v-if="target.status === 'unknown'" class="inline-note warning-note">未知—需具名取证对账，不会自动重试。此状态不能作为健康或失败结论，也不能再次执行同一操作。</p>
@@ -73,7 +79,6 @@ function operationType(target: InstallTarget): 'apply' | 'rollback' | null {
 
 <style scoped>
 .install-plans-view,
-.plans-policy > div,
 .plan-draft,
 .plan-card-heading > div,
 .install-plan-card,
@@ -83,20 +88,10 @@ function operationType(target: InstallTarget): 'apply' | 'rollback' | null {
 .synthetic-driver {
   min-width: 0;
 }
-.page-title { margin: 4px 0 24px; }
-.page-title .eyebrow { color: var(--text-tertiary, var(--faint)); font-size: 11px; letter-spacing: .1em; }
-.page-title h1 { margin-top: 8px; color: var(--text-primary, var(--ink)); font-size: 26px; font-weight: 650; line-height: 1.3; letter-spacing: -.02em; }
-.page-title p { margin-top: 8px; color: var(--text-secondary, var(--muted)); font-size: 14px; line-height: 1.6; }
-.plans-policy { display: flex; gap: 12px; align-items: center; padding: 14px 16px; margin-bottom: 20px; color: var(--brand, var(--purple)); background: var(--brand-soft, var(--purple-soft)); border: 1px solid var(--brand-border, var(--line)); border-radius: var(--radius-lg, 12px); }
-.plans-policy > div { flex: 1; }
-.plans-policy strong { color: var(--text-primary, var(--ink)); font-size: 13px; font-weight: 600; }
-.plans-policy p { margin-top: 5px; color: var(--text-secondary, var(--muted)); font-size: 12px; line-height: 1.55; overflow-wrap: anywhere; }
-.plans-policy svg { flex-shrink: 0; }
-.plans-policy .status-badge { flex-shrink: 0; font-size: 12px; }
+.plans-policy { margin: 0 0 16px; color: var(--text-tertiary, var(--faint)); font-size: 12px; line-height: 1.55; overflow-wrap: anywhere; }
 .plan-draft,
 .install-plan-card { padding: 20px; border-color: var(--border-subtle, var(--line)); border-radius: var(--radius-lg, 12px); box-shadow: var(--shadow-xs, 0 1px 2px rgba(17, 24, 39, .04)); }
-.section-heading h2,
-.plans-list-heading h2 { color: var(--text-primary, var(--ink)); font-size: 16px; }
+.section-heading h2 { color: var(--text-primary, var(--ink)); font-size: 16px; }
 .section-heading .tiny { color: var(--text-tertiary, var(--faint)); font-size: 12px; }
 .count-pill { font-size: 12px; }
 .fixture-component { display: flex; gap: 12px; align-items: center; padding: 16px 0; border-bottom: 1px solid var(--border-subtle, var(--line)); }
@@ -129,8 +124,6 @@ function operationType(target: InstallTarget): 'apply' | 'rollback' | null {
 .draft-footer { display: flex; justify-content: space-between; align-items: center; gap: 16px; padding-top: 18px; }
 .draft-footer > span { color: var(--text-tertiary, var(--faint)); font-size: 12px; line-height: 1.5; }
 .draft-footer .button { flex-shrink: 0; font-size: 13px; }
-.plans-list-heading { display: flex; justify-content: space-between; align-items: center; gap: 12px; margin-top: 24px; margin-bottom: 12px; }
-.plans-list-heading .button { flex-shrink: 0; font-size: 13px; }
 .install-plan-card { margin-top: 14px; }
 .plan-card-heading { display: flex; justify-content: space-between; align-items: flex-start; gap: 14px; }
 .plan-card-heading .eyebrow { color: var(--text-tertiary, var(--faint)); font-size: 11px; }
@@ -164,8 +157,6 @@ function operationType(target: InstallTarget): 'apply' | 'rollback' | null {
 .inline-note,
 .install-target > .small { color: var(--text-secondary, var(--muted)); font-size: 12px; line-height: 1.55; }
 @media (max-width: 520px) {
-  .plans-policy { flex-wrap: wrap; gap: 10px; padding: 14px; }
-  .plans-policy > span { margin-left: auto; }
   .plan-draft,
   .install-plan-card { padding: 16px; }
   .fixture-component { align-items: flex-start; }

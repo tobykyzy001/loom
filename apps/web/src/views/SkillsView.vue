@@ -2,8 +2,9 @@
 import { computed, reactive, watch } from 'vue'
 import AppIcon from '../components/AppIcon.vue'
 import EmptyState from '../components/EmptyState.vue'
+import ConsolePageHeader from '../components/ConsolePageHeader.vue'
 import { candidateContent, replayRequirement, saveRecordedProof, skillSourceRefs } from '../lib/skillProof'
-import { statusLabel } from '../lib/format'
+import { shortId, statusLabel } from '../lib/format'
 import type { Project, SkillCandidate, SkillWorkspaceData, Ticket } from '../api/types'
 
 const props = defineProps<{ data: SkillWorkspaceData | null; projects: Project[]; tickets: Ticket[]; loading?: boolean; busy?: boolean; error?: string; loadError?: string }>()
@@ -53,8 +54,12 @@ function badge(status: string) { return status === 'verified' ? 'success' : stat
 
 <template>
   <section class="page-view skills-view">
-    <div class="page-header-bar"><div class="page-title"><span class="eyebrow">REVIEW REAL REPLAY PROOF</span><h1>让证据带你审阅 Skill。</h1><p>来自真实普通 read_summary 任务的有限回放。候选、记忆和已保存证明分开查看；保存 Skill 不产生常驻执行权。</p></div><div class="page-header-stats"><span class="status-badge waiting" :data-status-kind="entries.length ? 'waiting_approval' : 'cancelled'">{{ pending.length }} 个待审阅</span><span class="status-badge neutral" :data-status-kind="accepted.length ? 'succeeded' : 'cancelled'">{{ accepted.length }} 个已保存</span></div></div>
-    <div class="skill-policy"><AppIcon name="shield" :size="19" /><p>{{ data?.policy || '仅展示 bounded exact read_summary 回放证据；不提供 Skill 运行、安装、Agent 或通用工作流。' }}</p><button class="button secondary refresh-skills" :disabled="loading || busy" @click="emit('refresh')"><AppIcon name="refresh" :size="15" />{{ loading ? '正在刷新…' : '刷新' }}</button></div>
+    <ConsolePageHeader title="技能" :count="`${pending.length} 个待审阅 · ${accepted.length} 个已保存`" note="保存的技能仅复用流程说明，不携带常驻 Grant 权限">
+      <template #actions>
+        <button class="button secondary refresh-skills" :disabled="loading || busy" @click="emit('refresh')"><AppIcon name="refresh" :size="15" />{{ loading ? '正在刷新…' : '刷新' }}</button>
+      </template>
+    </ConsolePageHeader>
+    <p class="skill-policy">{{ data?.policy || '仅展示 bounded exact read_summary 回放证据；不提供 Skill 运行、安装、Agent 或通用工作流。' }}</p>
     <div v-if="error" class="inline-note danger-note" role="alert">{{ error }}</div>
     <EmptyState v-if="loading && !data" icon="sparkle" title="正在读取证据" description="无自动回放或启动操作。" />
     <EmptyState v-else-if="loadError && !data" icon="warning" title="暂时无法读取 Skill 证据" :description="loadError"><button class="button secondary" @click="emit('refresh')">重新读取</button></EmptyState>
@@ -64,10 +69,10 @@ function badge(status: string) { return status === 'verified' ? 'success' : stat
         <EmptyState v-if="!pending.length" icon="sparkle" title="没有待审阅的 Skill 候选" description="只有真实的 Skill 候选出现在这里，不改变 Memory。" />
         <article v-for="entry in pending" :key="entry.candidate.id" class="skill-card card" :data-candidate-id="entry.candidate.id">
           <div class="skill-card-heading"><h3>{{ entry.content ?? '候选内容未提供可安全读取的摘要' }}</h3><span class="status-badge" :class="entry.candidate.status === 'pending' ? 'waiting' : 'neutral'">{{ entry.candidate.status === 'pending' ? '等待证据或审阅' : entry.candidate.status === 'rejected' ? '已拒绝' : entry.candidate.status === 'later' ? '稍后审阅' : '当前状态不可用' }}</span></div>
-          <span class="muted small skill-scope"><AppIcon name="projects" :size="13" />{{ projectName(entry.candidate.scope) }} · <code>{{ entry.candidate.scope }}</code> · v{{ entry.candidate.version }}</span>
+          <span class="muted small skill-scope"><AppIcon name="projects" :size="13" />{{ projectName(entry.candidate.scope) }} · <code :title="entry.candidate.scope">{{ shortId(entry.candidate.scope) }}</code> · v{{ entry.candidate.version }}</span>
           <div v-if="!entry.refs.length" class="inline-note warning-note"><AppIcon name="warning" :size="16" />缺少合法的实际 source_ticket_id。无法启动回放，不会猜测原任务。</div>
           <template v-else-if="!entry.replay && entry.candidate.status === 'pending'">
-            <div class="skill-source-field"><label :for="`source-${entry.candidate.id}`">选择已列出的原始任务</label><select :id="`source-${entry.candidate.id}`" v-model="selections[entry.candidate.id]" :aria-label="`${entry.candidate.id} 的原始任务`"><option v-for="ticketId in entry.refs" :key="ticketId" :value="ticketId">{{ ticketId }}</option></select></div>
+            <div class="skill-source-field"><label :for="`source-${entry.candidate.id}`">选择已列出的原始任务</label><select :id="`source-${entry.candidate.id}`" v-model="selections[entry.candidate.id]" :aria-label="`${entry.candidate.id} 的原始任务`"><option v-for="ticketId in entry.refs" :key="ticketId" :value="ticketId">{{ shortId(ticketId) }} · {{ ticketId }}</option></select></div>
             <p v-if="!entry.validSource" class="inline-note warning-note">原 Ticket 不存在、缺少唯一 Artifact、项目不匹配，或不是未取消的成功 read_summary。不能用于回放。</p>
             <p v-else class="source-note">真实原任务 {{ selections[entry.candidate.id] || entry.refs[0] }} · {{ entry.source?.status ? statusLabel(entry.source.status) : '不可确认' }}</p>
             <button class="ticket-link" @click="emit('ticket', selections[entry.candidate.id] || entry.refs[0])"><AppIcon name="document" :size="14" />查看原始任务</button>
@@ -99,7 +104,7 @@ function badge(status: string) { return status === 'verified' ? 'success' : stat
         <EmptyState v-if="!accepted.length" icon="check" title="尚未保存 Skill 证明" description="接受只建立在原 Grant 仍有效、真实回放通过且独立 Artifact 字节匹配的记录上。" />
         <article v-for="entry in accepted" :key="entry.candidate.id" class="skill-card card saved-proof" :data-candidate-id="entry.candidate.id">
           <div class="skill-card-heading"><h3>{{ entry.content ?? '已保存 Skill' }}</h3><span class="status-badge neutral">历史证明 · 非激活</span></div>
-          <p class="muted small">{{ projectName(entry.candidate.scope) }} · <code>{{ entry.candidate.id }}</code></p>
+          <p class="muted small">{{ projectName(entry.candidate.scope) }} · <code :title="entry.candidate.id">{{ shortId(entry.candidate.id) }}</code></p>
           <template v-if="entry.saved && entry.proof">
             <p class="saved-description">已保存原 read_summary 的只读证据。不是可执行 Skill，不是新授权、provider 或工具；原 Grant 撤销后历史仍可查看。</p>
             <dl class="skill-evidence"><div><dt>原始 Ticket</dt><dd><button class="ticket-link" @click="emit('ticket', entry.proof.source_ticket_id)">{{ entry.proof.source_ticket_id }}</button></dd></div><div><dt>回放 Ticket</dt><dd><button class="ticket-link" @click="emit('ticket', entry.proof.replay_ticket_id)">{{ entry.proof.replay_ticket_id }}</button></dd></div><div><dt>原始 Artifact</dt><dd class="uuid mono-pill">{{ entry.proof.source_artifact_id }}</dd></div><div><dt>回放 Artifact</dt><dd class="uuid mono-pill">{{ entry.proof.replay_artifact_id }}</dd></div><div><dt>记录 SHA-256</dt><dd class="uuid mono-pill">{{ entry.replay?.expected_sha256 || '回放数据缺失，请保留记录并核对' }}</dd></div><div><dt>proof SHA-256</dt><dd class="uuid mono-pill">{{ entry.proof.sha256 }}</dd></div><div><dt>关联 Grant</dt><dd class="uuid mono-pill">{{ entry.proof.grant_id }}</dd></div></dl>
@@ -123,15 +128,9 @@ function badge(status: string) { return status === 'verified' ? 'success' : stat
 .saved-skills {
   min-width: 0;
 }
-.page-title { margin: 4px 0 24px; }
-.page-title .eyebrow { color: var(--text-tertiary, var(--faint)); font-size: 11px; letter-spacing: .1em; }
-.page-title h1 { margin-top: 8px; color: var(--text-primary, var(--ink)); font-size: 26px; font-weight: 650; line-height: 1.3; letter-spacing: -.02em; }
-.page-title p { margin-top: 8px; color: var(--text-secondary, var(--muted)); font-size: 14px; line-height: 1.6; }
-.skill-policy { display: flex; gap: 14px; align-items: center; padding: 14px 16px; color: var(--brand, var(--purple)); background: var(--brand-soft, var(--purple-soft)); border: 1px solid var(--brand-border, var(--line)); border-radius: var(--radius-lg, 12px); }
-.skill-policy p { flex: 1; min-width: 0; color: var(--text-secondary, var(--muted)); font-size: 13px; line-height: 1.6; overflow-wrap: anywhere; }
-.skill-policy > svg { flex-shrink: 0; }
+.skill-policy { margin: 0 0 16px; color: var(--text-tertiary, var(--faint)); font-size: 12px; line-height: 1.55; overflow-wrap: anywhere; }
 .refresh-skills { flex-shrink: 0; font-size: 13px; }
-.skill-section { margin-top: 24px; }
+.skill-section { margin-top: 20px; }
 .section-heading h2 { color: var(--text-primary, var(--ink)); font-size: 16px; }
 .section-heading .tiny { color: var(--text-tertiary, var(--faint)); font-size: 12px; }
 .count-pill { font-size: 12px; }
@@ -185,8 +184,6 @@ function badge(status: string) { return status === 'verified' ? 'success' : stat
 .saved-description { margin-top: 14px; color: var(--text-secondary, var(--muted)); font-size: 13px; line-height: 1.6; }
 .inline-note { color: var(--text-secondary, var(--muted)); font-size: 12px; }
 @media (max-width: 520px) {
-  .skill-policy { align-items: flex-start; flex-wrap: wrap; padding: 14px; }
-  .skill-policy .refresh-skills { margin-left: auto; }
   .skill-card { padding: 16px; }
   .skill-card-heading { flex-direction: column; gap: 10px; }
   .skill-source-field { grid-template-columns: minmax(0, 1fr); gap: 7px; }

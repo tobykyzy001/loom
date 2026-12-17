@@ -111,3 +111,18 @@ export function safeJson(value: unknown): string {
   if (typeof value === 'string') return value
   try { return JSON.stringify(value ?? {}, null, 2) } catch { return '无可用证据' }
 }
+
+/**
+ * Display-only short fingerprint for identifiers shown in dense lists and
+ * headers (e.g. `#c6638b`). Never replaces `data-*-id` attributes, API bodies
+ * or the full value exposed through `title`.
+ */
+export function shortId(value?: string | null): string {
+  const raw = (value ?? '').trim()
+  if (!raw) return '—'
+  const tail = raw.split(/[_:/]/).pop() || raw
+  const clean = tail.replace(/[^0-9a-zA-Z]/g, '')
+  const source = clean || raw
+  const fingerprint = source.length > 6 ? source.slice(-6) : source
+  return `#${fingerprint.toLowerCase()}`
+}

@@ -30,11 +30,12 @@ const senders = computed(() => [...new Set(collaborations.value.map(item => item
       <button :class="{ selected: tab === 'collaboration' }" role="tab" :aria-selected="tab === 'collaboration'" @click="tab = 'collaboration'">协作</button>
       <button :class="{ selected: tab === 'audit' }" role="tab" :aria-selected="tab === 'audit'" @click="tab = 'audit'">审计</button>
     </div>
-    <div v-if="!ticket" class="activity-intro"><span class="mini-brand"><AppIcon name="activity" :size="19" /></span><h3>保持清晰，随时可查</h3><p>重要进展、执行者和证据在这里展开。我们默认只显示关键阶段。</p><div class="activity-principles"><span><i class="status-dot active" />状态来自结构化报告</span><span><i class="status-dot success" />产物可追溯，不靠口头承诺</span></div>
+    <div v-if="!ticket" class="activity-intro activity-intro-compact">
+      <div class="activity-principles"><span><i class="status-dot active" />状态来自结构化报告</span><span><i class="status-dot success" />产物可追溯，不靠口头承诺</span></div>
       <div v-if="onlineNodes !== undefined || totalNodes !== undefined" class="activity-overview-capsules" aria-label="工作空间只读状态概览">
-        <span class="status-badge neutral" data-status-kind="online">在线节点 {{ onlineNodes ?? 0 }} / {{ totalNodes ?? 0 }}</span>
-        <span class="status-badge waiting" data-status-kind="waiting_approval">待审批 {{ pendingApprovals ?? 0 }}</span>
-        <span class="status-badge waiting" data-status-kind="reconciling">待对账 {{ pendingReconcile ?? 0 }}</span>
+        <span class="status-indicator" data-status="offline" data-status-kind="online">在线节点 {{ onlineNodes ?? 0 }} / {{ totalNodes ?? 0 }}</span>
+        <span class="status-indicator" data-status="waiting_approval" data-status-kind="waiting_approval">待审批 {{ pendingApprovals ?? 0 }}</span>
+        <span class="status-indicator" data-status="reconciling" data-status-kind="reconciling">待对账 {{ pendingReconcile ?? 0 }}</span>
       </div>
     </div>
     <template v-else>
@@ -80,6 +81,6 @@ const senders = computed(() => [...new Set(collaborations.value.map(item => item
         <EmptyState v-else icon="shield" :title="auditError ? '审计记录暂不可用' : '暂无审计记录'" :description="auditError || '授权、分发与报告的相关事实将在这里显示。'" />
       </div>
     </template>
-    <div class="activity-bottom"><span class="status-dot success" />安静运行，绝不隐瞒状态</div>
+    <div class="activity-bottom"><span class="status-dot success" />状态来自结构化报告，不靠口头承诺</div>
   </aside>
 </template>

@@ -241,7 +241,7 @@ async function run() {
     await phase('activeAuth-real-read-and-artifact-expanded', async () => {
       await loginWithSyntheticToken()
       assert.match(await page.locator('#project-select').innerText(), /Synthetic browser Project · 读写/)
-      assert.match(await page.locator('.identity-button').innerText(), /single-user/)
+      assert.match(await page.locator('.sidebar-avatar').innerText(), /single-user/)
       const readId = await createTask({ objective: 'Synthetic browser actual read', path: 'input.txt' })
       await tick('succeeded'); await reloadSuccess()
       await page.locator('.artifact-card').click()
@@ -368,7 +368,8 @@ async function run() {
       await page.locator('#connection-dialog').waitFor({ state: 'hidden' })
       assert.match(await page.locator('.auth-warning').innerText(), /只是上次读取的数据/)
       assert.equal(await page.locator('.connection-pill').innerText(), '需要认证')
-        await page.locator('#task-objective').fill('Credentials expired: this must not create a new task')
+      await ensurePreciseWorkbench()
+      await page.locator('#task-objective').fill('Credentials expired: this must not create a new task')
       await page.getByRole('button', { name: '开始任务', exact: true }).click()
       await page.locator('.composer .form-error').waitFor()
       assert.match(await page.locator('.composer .form-error').innerText(), /请先完成连接认证/)
@@ -443,14 +444,28 @@ async function run() {
   finally { clearTimeout(timeout); process.removeListener('SIGINT', signal); process.removeListener('SIGTERM', signal) }
 
   async function loginWithSyntheticToken() {
+    await page.locator('.loom-app').waitFor()
     await page.getByRole('button', { name: '个人工作空间与连接设置', exact: true }).click()
     await page.locator('#client-token').fill(server.clientToken)
     await page.getByRole('button', { name: '保存并重新连接', exact: true }).click()
     await page.waitForSelector('.connection-banner', { state: 'hidden' })
+    await ensurePreciseWorkbench()
+  }
+  async function ensurePreciseWorkbench() {
+    // The default conversation stage hosts the chat composer; single-ticket exact dispatch
+    // lives behind the topbar mode switch in precise-workbench.
+    await page.locator('.loom-app').waitFor()
+    if (!(await page.locator('.precise-workbench #task-objective').count())) {
+      const modeSwitch = page.locator('[data-testid="workbench-mode-switch"]')
+      if (await modeSwitch.count()) {
+        await modeSwitch.getByRole('button', { name: '单票精确', exact: true }).click()
+      }
+    }
     await page.locator('#task-objective').waitFor()
   }
   async function createTask({ objective, kind = 'read_summary', path, content }) {
     if (await page.locator('.ticket-detail').count()) await page.getByRole('button', { name: '新的任务', exact: true }).click()
+    await ensurePreciseWorkbench()
     await page.locator('#task-objective').fill(objective)
     if (kind === 'edit_file') await page.getByRole('button', { name: '写入文件', exact: true }).click()
     await page.locator(kind === 'edit_file' ? '#relative-path' : '#read-relative-path').fill(path)
@@ -1155,6 +1170,7 @@ async function verifyGrantRevocationBeforeAdmission({ page, admin, node, server,
     if (await page.getByRole('button', { name: '新的任务', exact: true }).count()) {
       await page.getByRole('button', { name: '新的任务', exact: true }).click()
     }
+    await ensurePreciseWorkbench()
     await page.locator('.ticket-item').filter({ hasText: 'Synthetic browser pending revoked grant' }).click()
   }
   await page.locator('.ticket-detail').getByText('执行结果未知，需要对账', { exact: true }).waitFor()
@@ -1243,6 +1259,7 @@ async function verifyGrantLossDuringRetryConfirmation({ page, admin, node, proje
   assert.ok(firstAssignment.last_report_at)
   // The failed Ticket is explicitly selected through the real task list before opening its retry confirmation.
   if ((await page.locator('.ticket-detail h1').count())) await page.getByRole('button', { name: '新的任务', exact: true }).click()
+  await ensurePreciseWorkbench()
   const failedRow = page.locator('.ticket-item').filter({ hasText: 'Synthetic failed read awaiting late Grant revocation' })
   await failedRow.click()
   await page.locator('.ticket-detail').getByText('这项任务未能完成', { exact: true }).waitFor()

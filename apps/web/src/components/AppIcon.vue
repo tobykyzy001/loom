@@ -2,7 +2,7 @@
 import { computed } from 'vue'
 import type { Page } from '../api/types'
 
-export type IconName = Page | 'arrow' | 'check' | 'chevron' | 'close' | 'copy' | 'document' | 'download' | 'external' | 'eye' | 'eye-off' | 'refresh' | 'plus' | 'send' | 'settings' | 'shield' | 'sparkle' | 'trash' | 'clock' | 'warning' | 'lock' | 'edit' | 'filter' | 'menu'
+export type IconName = Page | 'arrow' | 'check' | 'chevron' | 'close' | 'copy' | 'document' | 'download' | 'external' | 'eye' | 'eye-off' | 'refresh' | 'plus' | 'send' | 'settings' | 'shield' | 'sparkle' | 'trash' | 'clock' | 'warning' | 'lock' | 'edit' | 'filter' | 'menu' | 'panel' | 'sidebar-collapse'
 
 const props = defineProps<{ name: IconName; size?: number }>()
 const size = computed(() => props.size ?? 20)
@@ -39,5 +39,7 @@ const size = computed(() => props.size ?? 20)
     <template v-else-if="name === 'edit'"><path d="m14 5 5 5M4 20l4-1L20 7a2 2 0 0 0-4-4L4 15l1 5Z"/></template>
     <template v-else-if="name === 'filter'"><path d="M4 5h16l-6 7v6l-4 2v-8L4 5Z"/></template>
     <template v-else-if="name === 'menu'"><path d="M4 7h16M4 12h16M4 17h16"/></template>
+    <template v-else-if="name === 'panel'"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M15 4v16"/></template>
+    <template v-else-if="name === 'sidebar-collapse'"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16M14 9l-3 3 3 3"/></template>
   </svg>
 </template>

@@ -124,32 +124,61 @@ try {
     await page.locator('#client-token').fill(server.clientToken)
     await page.getByRole('button', { name: '保存并重新连接', exact: true }).click()
     await page.locator('.connection-banner').waitFor({ state: 'hidden' })
-    await page.locator('#task-objective').waitFor()
-
+    // Default conversation page: the single focused composer, not the legacy single-ticket form.
+    await page.locator('#conversation-message').waitFor()
+    assert.equal(await page.locator('.legacy-composer-disclosure').count(), 0, 'the default-open legacy drawer is gone')
+    assert.equal(await page.locator('.loom-app').getAttribute('data-inspector-open'), 'false', 'inspector starts collapsed when no proposal is selected')
+    assert.equal(await page.locator('.context-inspector').isVisible(), false, 'collapsed inspector occupies no width')
     result.desktop = await page.evaluate(() => {
-      const main = document.querySelector('.is-conversation-layout')
-      const conversation = document.querySelector('.conversation-column')
-      const activity = document.querySelector('.activity-panel')
-      const mainStyle = getComputedStyle(main)
-      const left = conversation.getBoundingClientRect()
-      const right = activity.getBoundingClientRect()
+      const app = document.querySelector('.loom-app')
+      const column = document.querySelector('.conversation-column')
+      const inspector = document.querySelector('.context-inspector')
+      const inspectorBox = inspector.getBoundingClientRect()
       return {
-        display: mainStyle.display,
-        columns: mainStyle.gridTemplateColumns,
+        display: getComputedStyle(app).display,
         sidebar: document.querySelector('.sidebar').getBoundingClientRect().width,
         header: document.querySelector('.workspace-header').getBoundingClientRect().height,
-        activityWidth: right.width,
-        activityPosition: getComputedStyle(activity).position,
-        inspectorRightOfMain: right.left >= left.right,
+        inspectorWidth: inspectorBox.width,
+        inspectorOpen: app.getAttribute('data-inspector-open'),
+        composerVisible: !!document.querySelector('.composer-surface #conversation-message'),
+        columnRight: column.getBoundingClientRect().right,
       }
     })
-    assert.equal(result.desktop.display, 'grid')
-    assert.equal(result.desktop.sidebar, 216)
-    assert.equal(result.desktop.header, 56)
-    assert.equal(result.desktop.activityWidth, 320)
-    assert.equal(result.desktop.activityPosition, 'sticky')
-    assert.equal(result.desktop.inspectorRightOfMain, true)
+    assert.equal(result.desktop.sidebar, 232)
+    assert.equal(result.desktop.header, 48)
+    assert.equal(result.desktop.inspectorOpen, 'false')
+    assert.equal(result.desktop.inspectorWidth, 0)
+    assert.equal(result.desktop.composerVisible, true)
+    await page.locator('[data-testid="toggle-inspector"]').click()
+    await page.locator('.context-inspector').waitFor({ state: 'visible' })
+    result.desktopOpen = await page.evaluate(() => {
+      const app = document.querySelector('.loom-app')
+      const column = document.querySelector('.conversation-column')
+      const inspector = document.querySelector('.context-inspector')
+      const right = inspector.getBoundingClientRect()
+      return {
+        open: app.getAttribute('data-inspector-open'),
+        width: right.width,
+        position: getComputedStyle(inspector).position,
+        rightOfMain: right.left >= column.getBoundingClientRect().right - 1,
+        sidebar: document.querySelector('.sidebar').getBoundingClientRect().width,
+        header: document.querySelector('.workspace-header').getBoundingClientRect().height,
+      }
+    })
+    assert.equal(result.desktopOpen.open, 'true')
+    assert.equal(result.desktopOpen.width, 380)
+    assert.equal(result.desktopOpen.position, 'sticky')
+    assert.equal(result.desktopOpen.rightOfMain, true)
+    assert.equal(result.desktopOpen.sidebar, 232)
+    assert.equal(result.desktopOpen.header, 48)
+    await page.locator('.context-inspector').getByRole('button', { name: '收起检视器', exact: true }).click()
+    await page.locator('.context-inspector').waitFor({ state: 'hidden' })
     await noOverflow(page, 'desktop-conversation')
+    await page.locator('.sidebar-collapse-toggle').click()
+    assert.equal(await page.locator('.loom-app').getAttribute('data-sidebar-collapsed'), 'true')
+    await noOverflow(page, 'desktop-sidebar-collapsed')
+    await page.locator('.sidebar-collapse-toggle').click()
+    assert.equal(await page.locator('.loom-app').getAttribute('data-sidebar-collapsed'), 'false')
     await page.screenshot({ path: join(evidence, 'desktop-conversation.png'), fullPage: true })
 
     await page.locator('.main-nav').getByRole('button', { name: '设备', exact: true }).click()
@@ -175,8 +204,12 @@ try {
       result.narrow.push(await noOverflow(page, label))
     }
 
-    await openMobilePage(page, '对话', '#task-objective')
+    await openMobilePage(page, '对话', '#conversation-message')
     result.narrow.push(await noOverflow(page, '对话'))
+    // Switch to the single-ticket precise workbench, then keep the full exact-dispatch checks.
+    await page.locator('[data-testid="workbench-mode-switch"]').getByRole('button', { name: '单票精确', exact: true }).click()
+    await page.locator('#task-objective').waitFor({ state: 'visible' })
+    result.narrow.push(await noOverflow(page, '单票精确'))
     await page.locator('.planner-entry').click()
     await page.locator('.plan-resource-fields').waitFor({ state: 'visible' })
     const planColumns = await page.locator('.plan-resource-fields').evaluate(element => getComputedStyle(element).gridTemplateColumns)

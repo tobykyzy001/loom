@@ -1,8 +1,9 @@
 <script setup lang="ts">
 import type { LoomNode, Project, ProjectInventory } from '../api/types'
-import { formatTime } from '../lib/format'
+import { formatTime, shortId } from '../lib/format'
 import AppIcon from '../components/AppIcon.vue'
 import EmptyState from '../components/EmptyState.vue'
+import ConsolePageHeader from '../components/ConsolePageHeader.vue'
 
 const props = defineProps<{ projects: Project[]; nodes: LoomNode[]; expanded: boolean; preferencesBusy?: boolean; bindingBusy?: boolean; notice?: string; probeBusy?: Record<string, boolean>; probeErrors?: Record<string, string> }>()
 const emit = defineEmits<{ add: []; bind: [project: Project]; probe: [project: Project]; 'create-grant': []; preference: [expanded: boolean, sender: string] }>()
@@ -38,11 +39,15 @@ function sourceLabel(inventory: ProjectInventory): string {
 </script>
 
 <template>
-  <section class="page-view"><div class="page-header-bar"><div class="page-title"><span class="eyebrow">YOUR WORK DIRECTORIES</span><h1>项目有位置，授权有范围。</h1><p>这里是受控的工作目录，不是通往整台机器的钥匙。</p></div><div class="page-header-stats"><span class="status-badge neutral">{{ projects.length }} 个项目</span></div></div>
+  <section class="page-view projects-view console-page">
+    <ConsolePageHeader title="项目" :count="`${projects.length} 个项目`" note="受控的工作目录，不是通往整台机器的钥匙">
+      <template #actions>
+        <button class="button primary" @click="emit('add')"><AppIcon name="plus" :size="16" />注册项目</button>
+      </template>
+    </ConsolePageHeader>
     <p v-if="notice" class="inline-note" role="status"><AppIcon name="check" :size="16" /><span>{{ notice }}</span><button class="text-link" @click="emit('create-grant')">前往权限页<AppIcon name="arrow" :size="14" /></button></p>
-    <div class="projects-toolbar"><span class="muted small">{{ projects.length }} 个已注册项目</span><button class="button primary" @click="emit('add')"><AppIcon name="plus" :size="16" />添加项目</button></div>
     <EmptyState v-if="!projects.length" class="card" icon="projects" title="从一个真实项目开始" description="输入你已有的目录，并选择最小访问范围。空空的工作空间，不需要用示例填满。"><button class="button primary" @click="emit('add')"><AppIcon name="plus" :size="16" />创建第一个项目</button></EmptyState>
-    <div v-else class="project-grid"><article v-for="project in projects" :key="project.id" class="project-card card"><div class="project-card-top"><span class="project-folder"><AppIcon name="projects" :size="24" /></span><span class="status-badge" :class="project.mode === 'read_write' ? 'waiting' : project.mode === 'read_only' ? 'active' : 'neutral'">{{ project.mode === 'read_write' ? '受控读写' : project.mode === 'read_only' ? '只读项目' : `未知模式：${project.mode}` }}</span></div><h2>{{ project.name }}</h2><span class="mono project-id">{{ project.id }}</span><div class="project-scope"><AppIcon :name="project.mode === 'read_write' ? 'edit' : 'eye'" :size="17" /><p>{{ project.mode === 'read_write' ? '可以申请目录内的文件写入，仍需要独立 Grant。' : '只允许授权范围内的读取，不改变原文件。' }}</p></div><div v-if="project.inventory" class="project-inventory">
+    <div v-else class="project-grid"><article v-for="project in projects" :key="project.id" class="project-card card"><div class="project-card-top"><span class="project-folder"><AppIcon name="projects" :size="22" /></span><span class="status-indicator" :data-status="project.mode === 'read_write' ? 'proposed' : project.mode === 'read_only' ? 'succeeded' : 'unknown'" :data-status-kind="project.mode">{{ project.mode === 'read_write' ? '受控读写' : project.mode === 'read_only' ? '只读项目' : `未知模式：${project.mode}` }}</span></div><h2>{{ project.name }}</h2><span class="mono project-id" :title="project.id">{{ shortId(project.id) }}</span><p class="project-scope-line">{{ project.mode === 'read_write' ? '可以申请目录内的文件写入，仍需要独立 Grant。' : '只允许授权范围内的读取，不改变原文件。' }}</p><div v-if="project.inventory" class="project-inventory">
   <div class="evidence-heading"><AppIcon name="eye" :size="14" /><strong>本地目录观测</strong><span>{{ sourceLabel(project.inventory) }}</span></div>
   <p class="evidence-time">{{ project.inventory.probed_at ? `观测于 ${formatTime(project.inventory.probed_at, true)}` : '未提供检查时间；不据此推断当前状态' }}</p>
   <dl class="inventory-facts">
@@ -69,8 +74,9 @@ function sourceLabel(inventory: ProjectInventory): string {
     <p v-else class="hint">尚无已注册节点。请先在设备页注册节点，再进行资源绑定。</p>
     <button class="button secondary" :disabled="!project.root?.trim() || !nodes.length || bindingBusy" @click="emit('bind', project)"><AppIcon name="devices" :size="15" />绑定本地节点资源</button>
   </div>
-</div><div class="project-card-bottom"><span v-if="project.created_at">注册于 {{ formatTime(project.created_at) }}</span><span>{{ project.root ? '本地工作目录' : '目录受服务端保护' }}</span></div></article></div>
-    <div class="card preference-card"><div class="preference-symbol"><AppIcon name="eye" :size="22" /></div><div><h2>默认保持清爽</h2><p>全局折叠执行过程。你也可以在单个 Ticket 的 Activity 中单独覆盖。</p></div><label class="switch-label"><input type="checkbox" :checked="expanded" :disabled="preferencesBusy" @change="emit('preference', ($event.target as HTMLInputElement).checked, '')" /><span class="switch" /><span class="sr-only">默认展开过程消息</span></label></div>
+</div>
+<div class="project-card-bottom"><span v-if="project.created_at">注册于 {{ formatTime(project.created_at) }}</span><span>{{ project.root ? '本地工作目录' : '目录受服务端保护' }}</span></div></article></div>
+    <div class="card preference-card"><div class="preference-symbol"><AppIcon name="eye" :size="18" /></div><div><h2>默认保持清爽</h2><p>全局折叠执行过程。也可以在单个 Ticket 的 Activity 中单独覆盖。</p></div><label class="switch-label"><input type="checkbox" :checked="expanded" :disabled="preferencesBusy" @change="emit('preference', ($event.target as HTMLInputElement).checked, '')" /><span class="switch" /><span class="sr-only">默认展开过程消息</span></label></div>
     <p v-if="expanded" class="preference-caption">当前为默认展开。仅影响显示，不删除或隐藏审计与执行证据。</p>
   </section>
 </template>
@@ -87,19 +93,12 @@ function sourceLabel(inventory: ProjectInventory): string {
 .inventory-facts > div {
   min-width: 0;
 }
-.page-title { margin: 4px 0 24px; }
-.page-title .eyebrow { color: var(--text-tertiary, var(--faint)); font-size: 11px; letter-spacing: .1em; }
-.page-title h1 { margin-top: 8px; color: var(--text-primary, var(--ink)); font-size: 26px; font-weight: 650; line-height: 1.3; letter-spacing: -.02em; }
-.page-title p { margin-top: 8px; color: var(--text-secondary, var(--muted)); font-size: 14px; line-height: 1.6; }
-.projects-toolbar { margin: 20px 0 16px; }
-.projects-toolbar h2 { color: var(--text-primary, var(--ink)); font-size: 16px; }
-.projects-toolbar > .small { color: var(--text-tertiary, var(--faint)); font-size: 12px; }
-.projects-toolbar .button { font-size: 13px; }
+.projects-view .inline-note { margin-bottom: 12px; }
+.projects-view .project-scope-line { margin-top: 8px; color: var(--text-secondary, var(--muted)); font-size: 12px; line-height: 1.55; }
 .project-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; align-items: stretch; }
 .project-card { display: flex; flex-direction: column; padding: 20px; border-color: var(--border-subtle, var(--line)); border-radius: var(--radius-lg, 12px); box-shadow: var(--shadow-xs, 0 1px 2px rgba(17, 24, 39, .04)); }
 .project-card-top { gap: 12px; }
 .project-folder { color: var(--brand, var(--purple)); background: var(--brand-soft, var(--purple-soft)); border-color: var(--brand-border, var(--line)); }
-.project-card .status-badge { font-size: 12px; }
 .project-card h2 { margin-top: 18px; color: var(--text-primary, var(--ink)); font-size: 16px; font-weight: 600; line-height: 1.4; overflow-wrap: anywhere; }
 .project-id {
   width: fit-content;
@@ -116,8 +115,6 @@ function sourceLabel(inventory: ProjectInventory): string {
   overflow-wrap: anywhere;
   word-break: break-all;
 }
-.project-scope { gap: 10px; margin-top: 16px; padding: 12px; color: var(--text-secondary, var(--muted)); background: var(--bg-subtle, #f8f9fb); border: 1px solid var(--border-subtle, var(--line)); border-radius: var(--radius-md, 8px); }
-.project-scope p { color: var(--text-secondary, var(--muted)); font-size: 13px; line-height: 1.55; }
 .project-inventory { margin-top: 16px; padding-top: 14px; border-color: var(--border-subtle, var(--line)); }
 .evidence-heading { align-items: flex-start; flex-wrap: wrap; color: var(--text-primary, var(--ink)); font-size: 12px; line-height: 1.5; }
 .evidence-heading strong { font-weight: 600; }

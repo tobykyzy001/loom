@@ -7,6 +7,7 @@ import { capabilityName, formatTime, heartbeatStale, nodeIdentityKey, nodeOnline
 import AppIcon from '../components/AppIcon.vue'
 import ModelInventorySection from '../components/ModelInventorySection.vue'
 import EmptyState from '../components/EmptyState.vue'
+import ConsolePageHeader from '../components/ConsolePageHeader.vue'
 import type { ModelInventoryData } from '../api/types'
 
 type Nodes = LoomNode[]
@@ -111,27 +112,12 @@ defineExpose({ setEnrollment })
 </script>
 
 <template>
-  <section class="page-view">
-    <div class="page-header-bar">
-      <div class="page-title">
-        <span class="eyebrow">YOUR LOCAL NETWORK</span>
-        <h1>你的设备，你的边界。</h1>
-        <p>注册只是身份的第一步。在线、被信任与拥有任务授权，是三件不同的事。</p>
-      </div>
-      <div class="page-header-stats" aria-label="节点概况">
-        <span class="status-badge active">在线 {{ onlineCount(nodes) }}</span>
-        <span class="status-badge neutral">已注册 {{ nodes.length }}</span>
-      </div>
-    </div>
-    <div class="device-summary">
-      <div class="summary-number"><strong>{{ onlineCount(nodes) }}</strong><span>当前在线节点</span></div>
-      <div class="summary-number"><strong>{{ nodes.length }}</strong><span>已注册总节点</span></div>
-      <div class="summary-metric"><strong>{{ associatedGrantCount() }}</strong><span>已关联有效授权</span><small>注册不自动产生 Grant</small></div>
-      <div class="pairing-summary">
-        <p>不以自报能力代替 Grant<br /><span>陈旧心跳和离线会单独标记</span></p>
-        <button class="button primary" :disabled="busy" @click="emit('enroll')"><AppIcon name="plus" :size="16" />生成配对码</button>
-      </div>
-    </div>
+  <section class="page-view devices-view console-page">
+    <ConsolePageHeader title="设备" :count="`${onlineCount(nodes)} 在线 / ${nodes.length} 已注册`" note="设备可达 ≠ 设备受信任；移动控制端 ≠ 常驻执行 Host">
+      <template #actions>
+        <button class="button primary enroll-open" :disabled="busy" @click="emit('enroll')"><AppIcon name="plus" :size="16" />注册设备</button>
+      </template>
+    </ConsolePageHeader>
     <div v-if="enrollment" class="enrollment-callout">
       <AppIcon name="shield" :size="20" />
       <div>
@@ -145,27 +131,20 @@ defineExpose({ setEnrollment })
         <p class="muted small">有效至 <span v-if="enrollment.expires_at">{{ formatTime(enrollment.expires_at, true) }}</span><span v-else>以服务端过期策略为准</span></p>
       </div>
     </div>
-    <div class="card device-view">
-      <div class="section-heading">
-        <div><span class="eyebrow">NODE TELEMETRY</span><h2>节点与心跳</h2></div>
-        <div class="presence-summary" aria-label="节点状态分布">
-          <span class="status-badge active"><span class="status-dot" />在线 {{ onlineCount(nodes) }}</span>
-          <span class="status-badge waiting"><span class="status-dot" />离线 / 陈旧 {{ nodes.filter(node => !revoked(node) && !nodeOnline(node)).length }}</span>
-          <span class="status-badge neutral"><span class="status-dot" />已撤销 {{ nodes.filter(revoked).length }}</span>
-        </div>
-      </div>
-      <p v-if="copyError" class="form-error" role="alert">无法自动复制。请选中配对码并手动复制。</p>
+    <p v-if="copyError" class="form-error" role="alert">无法自动复制。请选中配对码并手动复制。</p>
+    <div class="device-view">
+      <div class="sr-only" aria-hidden="true" data-device-online-count><span class="summary-number"><strong>{{ onlineCount(nodes) }}</strong></span><span class="device-summary-counts">{{ onlineCount(nodes) }} 当前在线节点 · {{ nodes.length }} 已注册总节点 · {{ associatedGrantCount() }} 已关联有效授权</span></div>
       <EmptyState v-if="!loading && !nodes.length" icon="devices" title="还没有已注册的设备" description="请安装并主动注册 Local Node。配对码不等于任务权限，也不会自动安装任何插件。" />
       <div v-else-if="nodes.length" class="node-list">
         <article v-for="node in nodes" :key="nodeIdentityKey(node)" :data-installation-id="node.installation_id" class="node-item" :class="{ 'is-active': !revoked(node) && nodeOnline(node), 'is-stale': staleSnapshot(node), 'is-revoked': revoked(node) }">
           <div class="node-main">
-            <span class="node-avatar" :class="{ offline: !nodeOnline(node), revoked: revoked(node) }"><AppIcon name="devices" :size="22" /></span>
+            <span class="node-avatar" :class="{ offline: !nodeOnline(node), revoked: revoked(node) }"><AppIcon name="devices" :size="20" /></span>
             <div class="node-body">
               <div class="node-heading">
                 <h3>{{ nodeDisplayTitle(node) }}</h3>
-                <span class="status-badge" :class="revoked(node) || !hasFreshSnapshot(node) ? 'neutral' : node.status === 'degraded' ? 'waiting' : 'active'" :data-device-presence="revoked(node) ? 'revoked' : hasFreshSnapshot(node) ? 'active' : 'offline'"><span class="status-dot" />{{ revoked(node) ? '已撤销' : nodeOnline(node) ? (node.status === 'busy' ? '忙碌' : node.status === 'degraded' ? '降级' : '在线') : '离线' }}</span>
-                <span v-if="sharedNodeIdentity(node)" class="status-badge neutral">共享节点身份 · 多安装实例</span>
-                <span v-if="!revoked(node) && !nodeOnline(node) && (node.freshness === 'stale_offline' || heartbeatStale(node.last_heartbeat ?? node.last_seen_at))" class="status-badge waiting" title="中心已超过新鲜阈值未收到有效心跳；节点和物理网络的实际状态没有被另行测得。">心跳陈旧</span>
+                <span class="status-indicator" :class="revoked(node) || !hasFreshSnapshot(node) ? 'neutral' : node.status === 'degraded' ? 'waiting' : 'active'" :data-status="revoked(node) ? 'revoked' : nodeOnline(node) ? (node.status === 'busy' ? 'running' : node.status === 'degraded' ? 'reconciling' : 'succeeded') : 'offline'" :data-device-presence="revoked(node) ? 'revoked' : hasFreshSnapshot(node) ? 'active' : 'offline'" :data-status-kind="revoked(node) ? 'revoked' : hasFreshSnapshot(node) ? 'online' : 'offline'">{{ revoked(node) ? '已撤销' : nodeOnline(node) ? (node.status === 'busy' ? '忙碌' : node.status === 'degraded' ? '降级' : '在线') : '离线' }}</span>
+                <span v-if="sharedNodeIdentity(node)" class="status-indicator" data-status="proposed" data-status-kind="shared">共享节点身份 · 多安装实例</span>
+                <span v-if="!revoked(node) && !nodeOnline(node) && (node.freshness === 'stale_offline' || heartbeatStale(node.last_heartbeat ?? node.last_seen_at))" class="status-indicator" data-status="reconciling" data-status-kind="stale" title="中心已超过新鲜阈值未收到有效心跳；节点和物理网络的实际状态没有被另行测得。">心跳陈旧</span>
               </div>
               <div class="node-meta">
                 <span><AppIcon name="clock" :size="14" />最后心跳 {{ formatTime(node.last_heartbeat ?? node.last_seen_at, true) }}</span>
@@ -211,12 +190,11 @@ defineExpose({ setEnrollment })
     <ModelInventorySection :inventory="inventory" :loading="inventoryLoading" :error="inventoryError" @refresh="emit('refresh-inventory')" />
     <details class="onboarding-disclosure" :open="nodes.length === 0">
       <summary>需要添加设备？三步完成配对、绑定与最小授权</summary>
-      <div class="callout onboarding-pipeline">
-        <div class="pipeline-heading"><span class="pipeline-symbol"><AppIcon name="help" :size="19" /></span><div><strong>需要添加设备？</strong><p>把身份注册、目录绑定与最小授权分开完成，每一步都保留明确边界。</p></div></div>
+      <div class="onboarding-pipeline">
         <div class="pipeline-steps">
-          <article><h3><span>01</span><span aria-hidden="true">·</span>节点配对注册</h3><p>在 Local Node / DSH Loom Plugin 填写 Concierge 根地址（例如 <code>http://127.0.0.1:8787</code>，不加 /api/v1）和这里的一次性配对码完成首次身份注册。</p></article>
-          <article><h3><span>02</span><span aria-hidden="true">·</span>项目目录绑定</h3><p>注册后在项目页核对主机上报路径并绑定 Worker 与精确安装身份。</p></article>
-          <article><h3><span>03</span><span aria-hidden="true">·</span>最小范围授权</h3><p>再在权限页创建 Grant，明确读写或模型调用边界。</p></article>
+          <article><h3><span>01</span>节点配对注册</h3><p>在 Local Node / DSH Loom Plugin 填写 Concierge 根地址（例如 <code>http://127.0.0.1:8787</code>，不加 /api/v1）和这里的一次性配对码完成首次身份注册。</p></article>
+          <article><h3><span>02</span>项目目录绑定</h3><p>注册后在项目页核对主机上报路径并绑定 Worker 与精确安装身份。</p></article>
+          <article><h3><span>03</span>最小范围授权</h3><p>再在权限页创建 Grant，明确读写或模型调用边界。</p></article>
         </div>
       </div>
     </details>
@@ -232,67 +210,14 @@ defineExpose({ setEnrollment })
 .node-meta,
 .node-facts,
 .node-facts > div,
-.pairing-summary,
-.summary-metric,
-.pipeline-heading > div,
 .enrollment-callout > div { min-width: 0; }
-.page-title { margin: 4px 0 24px; }
-.page-title .eyebrow { color: var(--text-tertiary); font-size: 11px; letter-spacing: .1em; }
-.page-title h1 { margin-top: 8px; color: var(--text-primary); font-size: 26px; font-weight: 650; line-height: 1.3; letter-spacing: -.02em; }
-.page-title p { margin-top: 8px; color: var(--text-secondary); font-size: 14px; line-height: 1.6; }
-.device-summary {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, .85fr)) minmax(0, 1.8fr);
-  gap: 12px;
-  align-items: stretch;
-  padding: 0;
-  border: 0;
-}
-.summary-number,
-.summary-metric {
-  justify-content: center;
-  min-width: 0;
-  padding: 16px;
-  background: var(--bg-surface);
-  border: 1px solid var(--border-subtle);
-  border-radius: var(--radius-lg);
-  box-shadow: var(--shadow-card);
-}
-.summary-number,
-.summary-metric { display: flex; flex-direction: column; }
-.summary-number strong,
-.summary-metric strong { color: var(--text-primary); font-size: 28px; font-weight: 650; line-height: 1.2; }
-.summary-number span,
-.summary-metric > span { margin-top: 6px; color: var(--text-secondary); font-size: 12px; line-height: 1.45; }
-.summary-metric small { display: block; margin-top: 5px; color: var(--text-tertiary); font-size: 12px; line-height: 1.45; }
-.pairing-summary {
-  display: flex;
-  gap: 16px;
-  align-items: center;
-  justify-content: space-between;
-  padding: 16px;
-  background: var(--bg-surface);
-  border: 1px solid var(--border-subtle);
-  border-radius: var(--radius-lg);
-  box-shadow: var(--shadow-card);
-}
-.device-summary p { color: var(--text-secondary); font-size: 12px; line-height: 1.6; overflow-wrap: anywhere; }
-.device-summary p > span { color: var(--text-tertiary); }
-.device-summary .button { flex-shrink: 0; margin: 0; font-size: 13px; }
-.device-view { margin-top: 24px; padding: 0; background: transparent; border: 0; border-radius: 0; box-shadow: none; }
-.device-view .section-heading { display: flex; align-items: flex-end; justify-content: space-between; gap: 16px; margin-bottom: 16px; }
-.device-view .section-heading .eyebrow { display: block; margin-bottom: 5px; color: var(--text-tertiary); font-size: 12px; letter-spacing: .08em; }
-.device-view .section-heading h2 { color: var(--text-primary); font-size: 16px; }
-.presence-summary { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 6px; }
-.presence-summary .status-badge { padding: 3px 7px; font-size: 12px; }
-.presence-summary .active .status-dot { background: var(--success-dot); }
-.presence-summary .waiting .status-dot { background: var(--warning-dot); }
-.node-list { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; }
+.node-list { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; }
+.device-view { padding: 0; }
 .node-item {
   display: flex;
   flex-direction: column;
-  gap: 18px;
-  padding: 20px;
+  gap: 14px;
+  padding: 16px;
   background: var(--bg-surface);
   border: 1px solid var(--border-subtle);
   border-radius: var(--radius-lg);
@@ -310,11 +235,6 @@ defineExpose({ setEnrollment })
 .node-avatar.offline.revoked { color: var(--text-tertiary); background: var(--neutral-bg); border-color: var(--border-subtle); }
 .node-heading { display: flex; align-items: center; flex-wrap: wrap; gap: 7px; overflow-wrap: anywhere; }
 .node-heading h3 { min-width: 0; color: var(--text-primary); font-size: 15px; font-weight: 600; line-height: 1.4; overflow-wrap: anywhere; word-break: break-word; }
-.node-heading .status-badge { font-size: 12px; line-height: 1.45; }
-.node-heading .status-badge.active { color: var(--success-fg); }
-.node-heading .status-badge.active .status-dot { background: var(--success-dot); }
-.node-heading .status-badge.waiting { color: var(--warning-fg); }
-.node-heading .status-badge.waiting .status-dot { background: var(--warning-dot); }
 .node-meta { display: flex; flex-wrap: wrap; gap: 8px 14px; margin-top: 12px; color: var(--text-tertiary); font-size: 12px; line-height: 1.5; }
 .node-meta > span { display: flex; align-items: center; gap: 6px; min-width: 0; overflow-wrap: anywhere; }
 .node-trust { display: flex; align-items: center; flex-wrap: wrap; color: var(--text-secondary); font-size: 12px; }
@@ -375,38 +295,17 @@ defineExpose({ setEnrollment })
 .enrollment-code { display: flex; gap: 6px; align-items: center; min-width: 0; margin: 13px 0; padding: 4px; background: #f8fafc; border: 1px solid #cbd5e1; border-radius: var(--radius-md); }
 .enrollment-code code { flex: 1 1 auto; min-width: 0; max-width: 100%; padding: 8px 10px; color: var(--text-primary); background: transparent; font-size: 15px; font-weight: 600; line-height: 1.5; letter-spacing: .06em; overflow-wrap: anywhere; }
 .enrollment-code .button { flex-shrink: 0; min-height: 34px; margin: 0; padding: 6px 10px; font-size: 12px; }
-.callout.onboarding-pipeline { display: block; margin-top: 24px; padding: 20px; color: var(--text-secondary); background: var(--bg-surface); border: 1px solid var(--border-subtle); border-radius: var(--radius-lg); box-shadow: var(--shadow-xs); }
-.pipeline-heading { display: flex; gap: 12px; align-items: flex-start; }
-.pipeline-symbol { display: grid; place-items: center; width: 36px; height: 36px; flex-shrink: 0; color: var(--brand); background: var(--brand-soft); border-radius: var(--radius-md); }
-.onboarding-pipeline .pipeline-heading strong { color: var(--text-primary); font-size: 14px; }
-.onboarding-pipeline .pipeline-heading p { color: var(--text-secondary); font-size: 12px; }
-.pipeline-steps { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; margin-top: 16px; }
-.pipeline-steps article { min-width: 0; padding: 14px; background: var(--bg-subtle); border: 1px solid var(--border-subtle); border-radius: var(--radius-md); }
+.pipeline-steps { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; margin-top: 12px; }
+.pipeline-steps article { min-width: 0; padding: 12px 0; }
 .pipeline-steps h3 { display: flex; align-items: baseline; gap: 6px; color: var(--text-primary); font-size: 13px; line-height: 1.5; }
 .pipeline-steps h3 span:first-child { color: var(--brand); font-family: var(--font-mono); font-size: 12px; }
-.pipeline-steps h3 span:nth-child(2) { color: var(--text-tertiary); }
 .onboarding-pipeline .pipeline-steps p { margin-top: 8px; color: var(--text-secondary); font-size: 12px; line-height: 1.7; overflow-wrap: anywhere; }
 .pipeline-steps code { color: var(--text-primary); font-size: 12px; overflow-wrap: anywhere; }
-@media (max-width: 1100px) and (min-width: 961px) {
-  .device-summary { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .pairing-summary { grid-column: span 2; }
-}
 @media (max-width: 960px) {
-  .device-summary { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .pairing-summary { grid-column: 1 / -1; }
   .node-facts { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .device-view .section-heading { align-items: flex-start; flex-direction: column; }
-  .presence-summary { justify-content: flex-start; }
 }
 @media (max-width: 680px) {
-  .device-summary,
   .node-facts { grid-template-columns: minmax(0, 1fr); }
-  .pairing-summary { grid-column: auto; flex-wrap: wrap; gap: 12px; }
-  .device-summary .button { width: 100%; }
-  .summary-number,
-  .summary-metric { padding: 15px 16px; }
-  .device-view { padding: 0; }
-  .device-view .section-heading { margin-bottom: 14px; }
   .node-item { padding: 16px; }
   .node-main { grid-template-columns: auto minmax(0, 1fr); gap: 12px; }
   .node-revocation { grid-column: 2; }

@@ -4,6 +4,7 @@ import type { Memory, Project } from '../api/types'
 import { formatTime } from '../lib/format'
 import AppIcon from '../components/AppIcon.vue'
 import EmptyState from '../components/EmptyState.vue'
+import ConsolePageHeader from '../components/ConsolePageHeader.vue'
 import MemoryCandidateList from '../components/MemoryCandidateList.vue'
 import type { MemoryCandidate, ReviewDecision } from '../lib/memoryCandidate'
 import { canEditMemoryScope, memoryEditProjectId, memoryMatchesScope, memoryScopeLabel } from '../lib/memoryScope'
@@ -43,9 +44,23 @@ function submit() {
 </script>
 
 <template>
-  <section class="page-view memories-view"><div class="page-header-bar"><div class="page-title"><span class="eyebrow">EXPLICIT MEMORY</span><h1>重要的约定，留在这里。</h1><p>只有明确保存的偏好。保存记忆，不会顺带得到执行权限。</p></div><div class="page-header-stats"><span class="status-badge neutral">{{ memories.length }} 条已保存</span><span v-if="candidates?.length" class="status-badge waiting">{{ candidates.length }} 条候选</span></div></div><div class="memory-layout"><MemoryCandidateList v-if="candidates?.length" :candidates="candidates" :projects="projects" :busy="busy" @review="(candidate, decision) => emit('review', candidate, decision)" @edit="(candidate, content) => emit('edit', candidate, content)" @source="ticketId => emit('source', ticketId)" />
-    <div class="card memory-form"><div class="section-heading"><h2>{{ editing ? '编辑一条记忆' : '记住什么？' }}</h2><AppIcon name="memories" :size="22" /></div><form @submit.prevent="submit"><div class="field"><label for="memory-content">记忆内容</label><textarea id="memory-content" v-model="form.content" rows="4" placeholder="例如：报告默认使用中文，列出待确认项。" maxlength="4000" /></div><div class="field"><label for="memory-scope">作用范围</label><select id="memory-scope" v-model="form.scope"><option value="project">仅当前选择的项目</option><option value="user">用户级偏好 · 适用于当前用户</option></select></div><div v-if="form.scope === 'project'" class="field"><label for="memory-project">项目</label><select id="memory-project" v-model="form.project_id" required><option value="" disabled>选择一个真实项目</option><option v-for="project in projects" :key="project.id" :value="project.id">{{ project.name }}</option></select></div><div class="inline-note"><AppIcon name="lock" :size="15" />不会自动记录对话、推断授权或常驻执行。</div><div class="modal-actions"><button v-if="editing" type="button" class="button secondary" @click="editing = false; form = emptyForm()">取消编辑</button><button type="submit" class="button primary" :disabled="busy || !form.content.trim() || (form.scope === 'project' && !form.project_id)"><span v-if="busy" class="spinner" />{{ editing ? '保存修改' : '保存记忆' }}</button></div></form><p v-if="error" class="form-error" role="alert">{{ error }}</p></div>
-      <div class="memory-list"><div class="memory-list-heading"><h2>已保存的约定</h2><select v-model="filter" aria-label="筛选记忆项目"><option value="all">全部范围</option><option v-for="project in projects" :key="project.id" :value="project.id">{{ project.name }}</option><option value="user">用户级偏好</option></select></div><EmptyState v-if="!filtered(memories).length" icon="memories" title="这里还很安静" description="保存你确定的约定，不积累无关的观察。" /><article v-for="memory in filtered(memories)" :key="memory.id" class="memory-item card"><p>{{ memory.content }}</p><div class="memory-item-top"><span class="scope-tag"><AppIcon :name="memory.project_id ? 'projects' : 'memories'" :size="13" />{{ memoryScopeLabel(memory.scope, memory.project_id, projects) }}</span><div><button class="icon-button small-button" aria-label="编辑记忆" :disabled="!canEditMemoryScope(memory.scope)" :title="canEditMemoryScope(memory.scope) ? '编辑记忆内容或明确 scope' : '当前表单仅编辑 user/project；此 scope 仅支持查看与删除'" @click="edit(memory)"><AppIcon name="edit" :size="15" /></button><button class="icon-button small-button danger-text" aria-label="删除记忆" :disabled="busy" @click="emit('delete', memory.id)"><AppIcon name="trash" :size="15" /></button></div></div><span v-if="memory.updated_at || memory.created_at" class="muted tiny">{{ formatTime(memory.updated_at ?? memory.created_at, true) }}</span></article></div>
+  <section class="page-view memories-view console-page">
+    <ConsolePageHeader title="记忆" :count="`${memories.length} 条已保存${candidates?.length ? ` · ${candidates.length} 条候选` : ''}`" note="只有明确保存的偏好；保存记忆不会顺带得到执行权限">
+      <template #actions>
+        <select v-model="filter" class="console-filter" aria-label="筛选记忆项目"><option value="all">全部范围</option><option v-for="project in projects" :key="project.id" :value="project.id">{{ project.name }}</option><option value="user">用户级偏好</option></select>
+      </template>
+    </ConsolePageHeader>
+    <div class="memory-layout">
+      <section v-if="candidates?.length" class="memory-candidates-pane">
+        <div class="memory-pane-heading"><h2>待审候选 <span class="count-pill">{{ candidates.length }}</span></h2><span class="muted tiny">观测到的候选习惯 · 未生效</span></div>
+        <MemoryCandidateList :candidates="candidates" :projects="projects" :busy="busy" @review="(candidate, decision) => emit('review', candidate, decision)" @edit="(candidate, content) => emit('edit', candidate, content)" @source="ticketId => emit('source', ticketId)" />
+      </section>
+      <div class="card memory-form">
+        <div class="section-heading"><h2>{{ editing ? '编辑一条记忆' : '记住什么？' }}</h2><AppIcon name="memories" :size="20" /></div>
+        <form @submit.prevent="submit"><div class="field"><label for="memory-content">记忆内容</label><textarea id="memory-content" v-model="form.content" rows="4" placeholder="例如：报告默认使用中文，列出待确认项。" maxlength="4000" /></div><div class="field"><label for="memory-scope">作用范围</label><select id="memory-scope" v-model="form.scope"><option value="project">仅当前选择的项目</option><option value="user">用户级偏好 · 适用于当前用户</option></select></div><div v-if="form.scope === 'project'" class="field"><label for="memory-project">项目</label><select id="memory-project" v-model="form.project_id" required><option value="" disabled>选择一个真实项目</option><option v-for="project in projects" :key="project.id" :value="project.id">{{ project.name }}</option></select></div><p class="hint">不会自动记录对话、推断授权或常驻执行。</p><div class="modal-actions"><button v-if="editing" type="button" class="button secondary" @click="editing = false; form = emptyForm()">取消编辑</button><button type="submit" class="button primary" :disabled="busy || !form.content.trim() || (form.scope === 'project' && !form.project_id)"><span v-if="busy" class="spinner" />{{ editing ? '保存修改' : '保存记忆' }}</button></div></form>
+        <p v-if="error" class="form-error" role="alert">{{ error }}</p>
+      </div>
+      <div class="memory-list"><div class="memory-list-heading"><h2>已保存的约定 <span class="count-pill">{{ memories.length }}</span></h2></div><EmptyState v-if="!filtered(memories).length" icon="memories" title="这里还很安静" description="保存你确定的约定，不积累无关的观察。" /><article v-for="memory in filtered(memories)" :key="memory.id" class="memory-item card"><p>{{ memory.content }}</p><div class="memory-item-top"><span class="scope-tag"><AppIcon :name="memory.project_id ? 'projects' : 'memories'" :size="13" />{{ memoryScopeLabel(memory.scope, memory.project_id, projects) }}</span><div><button class="icon-button small-button" aria-label="编辑记忆" :disabled="!canEditMemoryScope(memory.scope)" :title="canEditMemoryScope(memory.scope) ? '编辑记忆内容或明确 scope' : '当前表单仅编辑 user/project；此 scope 仅支持查看与删除'" @click="edit(memory)"><AppIcon name="edit" :size="15" /></button><button class="icon-button small-button danger-text" aria-label="删除记忆" :disabled="busy" @click="emit('delete', memory.id)"><AppIcon name="trash" :size="15" /></button></div></div><span v-if="memory.updated_at || memory.created_at" class="muted tiny">{{ formatTime(memory.updated_at ?? memory.created_at, true) }}</span></article></div>
     </div>
   </section>
 </template>
@@ -61,11 +76,12 @@ function submit() {
 .memories-view .memory-list-heading {
   min-width: 0;
 }
-.memories-view .page-title { margin: 4px 0 24px; }
-.memories-view .page-title .eyebrow { color: var(--text-tertiary, var(--faint)); font-size: 11px; letter-spacing: .1em; }
-.memories-view .page-title h1 { margin-top: 8px; color: var(--text-primary, var(--ink)); font-size: 26px; font-weight: 650; line-height: 1.3; letter-spacing: -.02em; }
-.memories-view .page-title p { margin-top: 8px; color: var(--text-secondary, var(--muted)); font-size: 14px; line-height: 1.6; }
-.memories-view .memory-layout { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 20px; }
+.memories-view .memory-layout { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 20px; }
+.memories-view .memory-candidates-pane,
+.memories-view .memory-form,
+.memories-view .memory-list { min-width: 0; }
+.memories-view .memory-pane-heading { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 12px; }
+.memories-view .memory-pane-heading h2 { color: var(--text-primary, var(--ink)); font-size: 16px; font-weight: 600; }
 .memories-view .memory-form { padding: 20px; border-color: var(--border-subtle, var(--line)); border-radius: var(--radius-lg, 12px); box-shadow: var(--shadow-xs, 0 1px 2px rgba(17, 24, 39, .04)); }
 .memories-view .memory-form .section-heading h2 { color: var(--text-primary, var(--ink)); font-size: 16px; font-weight: 600; }
 .memories-view .memory-form .section-heading svg { color: var(--text-tertiary, var(--faint)); }

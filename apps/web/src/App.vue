@@ -4,7 +4,6 @@ import AppIcon, { type IconName } from './components/AppIcon.vue'
 import TicketList from './components/TicketList.vue'
 import TicketComposer from './components/TicketComposer.vue'
 import PlanDraftEditor, { type PlanResourceOption } from './components/PlanDraftEditor.vue'
-import ActivityPanel from './components/ActivityPanel.vue'
 import ProjectDialog from './components/ProjectDialog.vue'
 import ProjectBindingDialog from './components/ProjectBindingDialog.vue'
 import ConnectionDialog from './components/ConnectionDialog.vue'
@@ -14,7 +13,7 @@ import EmptyState from './components/EmptyState.vue'
 import TicketDetail from './views/TicketDetail.vue'
 import ConversationList from './components/ConversationList.vue'
 import ConversationThread from './components/ConversationThread.vue'
-import StageGraph from './components/StageGraph.vue'
+import ContextInspector from './components/ContextInspector.vue'
 import ActivityView from './views/ActivityView.vue'
 import DevicesView from './views/DevicesView.vue'
 import ProjectsView from './views/ProjectsView.vue'
@@ -31,7 +30,7 @@ import HelpView from './views/HelpView.vue'
 import { useWorkspace, refresh, reconnect, navigate, readPreferences, startNewTicket, selectTicket, createTicket, createProject, updatePreferences, cancelTicket, retryTicket, extendBudget, decideApproval, loadArtifact, downloadArtifact, createEnrollmentCode, createGrant, createProjectBinding, revokeGrant, revokeNode, startPolling, stopPolling, saveMemory, deleteMemory, loadResources, loadSkillEvidence, startSkillReplay, reviewSkill, loadInstallPlans, createInstallPlan, approveInstallTarget, rollbackInstallTarget, observeInstallTarget, loadModelInventory, createSourceWorkTransport, createTicketFromSource, sourceOperationError, evaluatePlacement, probeProject, createPlanDraft, editPlanDraft, discardPlanDraft, confirmPlanDraft, conversationState, selectedConversationRun, refreshConversations, selectConversation, selectConversationRun, createConversation, sendConversationMessage, approveConversationRun, discardConversationRun, cancelConversationRun, startConversationPolling, stopConversationPolling } from './state/workspace'
 import type { DispatchStageOverrides, PlannerMode } from './api/conversations'
 import { localRead, localWrite } from './lib/storage'
-import { nodeOnline } from './lib/format'
+import { nodeOnline, shortId } from './lib/format'
 import { nodeRevocationConfirmation } from './lib/nodeRevocation'
 import type { LoomNode } from './api/types'
 import { grantOperationsSummary } from './lib/permissions'
@@ -52,8 +51,25 @@ const storedConversationMode = localRead('loom.conversation-mode')
 const conversationMode = ref<'conversation' | 'precise'>(storedConversationMode === 'precise' ? 'precise' : 'conversation')
 const exactConversationMode = computed(() => ticketOpen.value || conversationMode.value === 'precise')
 const conversationReadBusy = computed(() => Object.entries(state.busy).some(([key, value]) => value && (key === 'conversation-list' || key.startsWith('conversation-detail:'))))
-const conversationRailCollapsed = ref(localRead('loom.conversation-rail') === 'collapsed')
-watch(conversationRailCollapsed, collapsed => localWrite('loom.conversation-rail', collapsed ? 'collapsed' : 'expanded'))
+const sidebarCollapsed = ref(localRead('loom.sidebar') === 'collapsed')
+watch(sidebarCollapsed, collapsed => localWrite('loom.sidebar', collapsed ? 'collapsed' : 'expanded'))
+const healthCollapsed = ref(localRead('loom.sidebar-health') === 'collapsed')
+watch(healthCollapsed, collapsed => localWrite('loom.sidebar-health', collapsed ? 'collapsed' : 'expanded'))
+const inspectorOpen = ref(false)
+const inspectorTab = ref<'dag' | 'detail' | 'activity'>('dag')
+const selectedStageId = ref<string | null>(null)
+function toggleSidebar() { sidebarCollapsed.value = !sidebarCollapsed.value }
+function toggleInspector() { inspectorOpen.value = !inspectorOpen.value }
+function closeInspector() { inspectorOpen.value = false }
+function openInspector(tab: 'dag' | 'detail' | 'activity') { inspectorTab.value = tab; inspectorOpen.value = true }
+const ticketOpen = computed(() => state.page === 'conversation' && !!state.selectedTicketId)
+watch(() => selectedConversationRun.value?.id, runId => {
+  if (runId) { inspectorOpen.value = true; inspectorTab.value = 'dag'; selectedStageId.value = null }
+}, { immediate: true })
+watch(() => ticketOpen.value, open => {
+  if (open) { inspectorOpen.value = true; inspectorTab.value = 'activity' }
+})
+function openTicketInspector(ticketId: string) { openInspector('detail') }
 
 const showMore = ref(false)
 const confirmation = ref<Confirmation | null>(null)
@@ -61,30 +77,26 @@ const pendingAction = ref<(() => Promise<boolean>) | null>(null)
 const devicesView = ref<InstanceType<typeof DevicesView>>()
 const confirmationBusy = computed(() => state.busy['ticket-write'] || state.busy['grant-write'] || state.busy['node-write'] || state.busy.resources || state.busy['memory-write'] || state.busy['binding-write'] || state.busy['skill-write'] || sourceSubmitting.value)
 const confirmationError = computed(() => state.errors['ticket-write'] || state.errors['grant-write'] || state.errors['node-write'] || state.errors['memory-write'] || state.errors['binding-write'] || state.errors['skill-write'] || state.errors.confirm)
-const greeting = computed(() => new Date().getHours() < 12 ? '早上好' : new Date().getHours() < 18 ? '下午好' : '晚上好')
-const initTime = new Date()
-const dateLabel = `${initTime.getMonth() + 1} 月 ${initTime.getDate()} 日`
 const principalName = computed(() => bootstrap.value?.principal?.display_name ?? bootstrap.value?.principal?.name ?? bootstrap.value?.identity?.name ?? bootstrap.value?.identity?.principal ?? '个人工作空间')
-const protocolName = computed(() => bootstrap.value?.client_api ?? bootstrap.value?.api ?? bootstrap.value?.protocol_version ?? bootstrap.value?.version ?? '协议版本未知')
 const nodeStatus = computed(() => {
   if (state.credentialState === 'required') return '需要认证'
   if (state.connected === null) return '尚未验证连接'
   return !state.connected ? '未连接' : !nodes.value.length ? '未注册节点' : nodes.value.some(nodeOnline) ? '节点在线' : '节点离线'
 })
 const currentPageTitle = computed(() => ({
-  conversation: ticketOpen.value ? '任务与证据' : '对话工作台', activity: '活动记录', devices: '设备与节点',
-  projects: '项目目录', plans: '部署计划', memories: '记忆管理', skills: '技能证据', access: '权限与授权', help: '帮助与连接',
+  conversation: '对话工作台', activity: '活动', devices: '设备', projects: '项目', plans: '部署',
+  memories: '记忆', skills: '技能', access: '权限', help: '帮助',
 }[state.page] ?? 'Loom 工作空间'))
 const navItems: { page: Page; label: string; icon: IconName }[] = [
   { page: 'conversation', label: '对话', icon: 'conversation' }, { page: 'activity', label: '活动', icon: 'activity' },
   { page: 'devices', label: '设备', icon: 'devices' }, { page: 'projects', label: '项目', icon: 'projects' },
   { page: 'plans', label: '部署', icon: 'shield' },
-  { page: 'memories', label: '记忆', icon: 'memories' }, { page: 'skills', label: '技能', icon: 'sparkle' }, { page: 'access', label: '权限', icon: 'access' },
+  { page: 'access', label: '权限', icon: 'access' }, { page: 'memories', label: '记忆', icon: 'memories' }, { page: 'skills', label: '技能', icon: 'sparkle' },
 ]
 const navGroups: { id: string; label: string; items: typeof navItems }[] = [
   { id: 'workbench', label: '工作台', items: navItems.filter(item => item.page === 'conversation' || item.page === 'activity') },
-  { id: 'infrastructure', label: '算力与授权', items: navItems.filter(item => item.page === 'devices' || item.page === 'projects' || item.page === 'access' || item.page === 'plans') },
-  { id: 'proof', label: '知识与回放证据', items: navItems.filter(item => item.page === 'memories' || item.page === 'skills') },
+  { id: 'infrastructure', label: '基础设施', items: ['devices', 'projects', 'access', 'plans'].map(id => navItems.find(item => item.page === id)!) },
+  { id: 'proof', label: '知识与复用', items: navItems.filter(item => item.page === 'memories' || item.page === 'skills') },
 ]
 const snapshotState = computed<'live' | 'stale' | 'auth-required'>(() =>
   state.credentialState === 'required' ? 'auth-required' : state.connected === false ? 'stale' : 'live',
@@ -96,9 +108,26 @@ const workspaceOverview = computed(() => ({
   pendingApprovals: tickets.value.filter(item => item.status === 'waiting_approval').length,
   pendingReconcile: tickets.value.filter(item => item.status === 'reconciling').length,
 }))
+type NodeHealth = 'online' | 'stale' | 'offline' | 'revoked'
+function nodeHealth(node: LoomNode): NodeHealth {
+  if (node.revoked_at || node.status === 'revoked') return 'revoked'
+  if (nodeOnline(node)) return 'online'
+  return node.freshness?.includes('stale') || !node.last_heartbeat && !node.online ? 'stale' : 'offline'
+}
+const healthNodes = computed(() => nodes.value.map(node => ({
+  key: `${node.node_id ?? node.id}-${node.installation_id ?? 'default'}`,
+  name: node.name || shortId(node.node_id ?? node.id),
+  state: nodeHealth(node),
+  workers: ((node as LoomNode & { workers?: Array<{ status?: string }> }).workers ?? []).filter(worker => worker.status !== 'offline').length,
+})))
+const inspectorBadge = computed(() => {
+  const run = selectedConversationRun.value
+  const openStages = run ? run.stages.filter(stage => ['proposed', 'running', 'ready'].includes(stage.status)).length : 0
+  return openStages || (run ? run.stages.length : 0)
+})
+const canSwitchWorkbenchMode = computed(() => state.page === 'conversation' && !ticketOpen.value)
 const sourceModal = ref<HTMLElement | null>(null)
 const sourceTrigger = ref<HTMLElement | null>(null)
-const ticketOpen = computed(() => state.page === 'conversation' && !!state.selectedTicketId)
 const preferenceError = computed(() => state.credentialState === 'required' ? '' : Object.entries(state.errors).filter(([key, message]) => key.startsWith('preferences:') && message).map(([, message]) => message).join(' '))
 const sourceError = computed(() => sourceFeedback.value || sourceOperationError())
 const planProjectOptions = computed<PlanResourceOption[]>(() => projects.value.map(project => ({ id: project.id, label: project.name, disabled: false })))
@@ -166,7 +195,9 @@ function setConversationMode(mode: 'conversation' | 'precise') {
   conversationMode.value = mode
   localWrite('loom.conversation-mode', mode)
 }
-function newConversation() { void createConversation({ title: '主会话', default_project_id: projects.value[0]?.id }) }
+function onSelectRun(runId: string) { selectConversationRun(runId); openInspector('dag') }
+function onTicketOpen(id: string) { openInspector('detail'); selectTask(id) }
+function newConversation() { void createConversation({ title: '新会话' }) }
 function sendMessage(payload: { content: string; project_id?: string; planner_mode: PlannerMode }) { void sendConversationMessage(payload) }
 function approveRun(payload: { runId: string; expectedRevision: number; provision: boolean; stageOverrides: DispatchStageOverrides }) {
   const id = conversationState.selectedConversationId
@@ -415,66 +446,109 @@ onBeforeUnmount(() => { stopPolling(); stopConversationPolling(); document.remov
 </script>
 
 <template>
-  <div class="loom-app">
+  <div class="loom-app" :data-sidebar-collapsed="sidebarCollapsed ? 'true' : 'false'" :data-inspector-open="inspectorOpen ? 'true' : 'false'" :data-page="state.page">
     <a class="skip-link" href="#workspace-content">跳到主要内容</a>
-    <aside class="sidebar">
-      <div class="sidebar-brand"><button class="brand-mark" aria-label="Loom 对话首页" @click="changePage('conversation')"><svg viewBox="0 0 32 32" aria-hidden="true"><path d="M10 6v20h13M10 16h10M17 6v20" fill="none" stroke="currentColor" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round" /></svg></button><span class="brand-name">loom<span>.</span></span></div>
+    <aside class="sidebar" :data-collapsed="sidebarCollapsed ? 'true' : 'false'" aria-label="主导航">
+      <div class="sidebar-brand">
+        <button class="brand-mark" aria-label="Loom 对话首页" @click="changePage('conversation')"><svg viewBox="0 0 32 32" aria-hidden="true"><path d="M10 6v20h13M10 16h10M17 6v20" fill="none" stroke="currentColor" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round" /></svg></button>
+        <span class="brand-name">loom<span>.</span></span>
+        <button class="icon-button sidebar-collapse-toggle" type="button" :aria-label="sidebarCollapsed ? '展开侧边栏' : '收起侧边栏'" :aria-expanded="!sidebarCollapsed" :title="sidebarCollapsed ? '展开侧边栏' : '收起侧边栏'" @click="toggleSidebar"><AppIcon name="sidebar-collapse" :size="16" /></button>
+      </div>
       <nav class="main-nav" aria-label="工作空间">
-        <div v-for="group in navGroups" :key="group.id" class="nav-group" role="group" :aria-label="group.label" :data-nav-group="group.id">
-          <span class="nav-group-label" aria-hidden="true">{{ group.label }}</span>
-          <button v-for="item in group.items" :key="item.page" class="nav-item" :class="{ active: state.page === item.page }" :aria-current="state.page === item.page ? 'page' : undefined" @click="changePage(item.page)"><AppIcon :name="item.icon" :size="20" /><span class="nav-item-label">{{ item.label }}</span></button>
-        </div>
+        <template v-for="group in navGroups" :key="group.id">
+          <div class="nav-group" role="group" :aria-label="group.label" :data-nav-group="group.id">
+            <span class="nav-group-label" aria-hidden="true">{{ group.label }}</span>
+            <template v-for="item in group.items" :key="item.page">
+              <template v-if="item.page === 'conversation'">
+                <div class="nav-item-row">
+                  <button class="nav-item" :class="{ active: state.page === item.page }" :aria-current="state.page === item.page ? 'page' : undefined" @click="changePage(item.page)"><AppIcon :name="item.icon" :size="20" /><span class="nav-item-label">{{ item.label }}</span></button>
+                  <button class="icon-button nav-item-new-conversation" type="button" aria-label="新建会话" title="新建会话" :disabled="conversationReadBusy || !!state.busy['conversation-write']" @click.stop="newConversation"><AppIcon name="plus" :size="15" /></button>
+                </div>
+                <ConversationList
+                  v-if="state.page === 'conversation' && !exactConversationMode && !sidebarCollapsed"
+                  :conversations="conversationState.conversations" :selected-id="conversationState.selectedConversationId"
+                  :busy="conversationReadBusy || !!state.busy['conversation-write']" :error="state.errors['conversation-list']"
+                  @select="id => void selectConversation(id)" @create="newConversation"
+                />
+              </template>
+              <button v-else class="nav-item" :class="{ active: state.page === item.page }" :aria-current="state.page === item.page ? 'page' : undefined" @click="changePage(item.page)"><AppIcon :name="item.icon" :size="20" /><span class="nav-item-label">{{ item.label }}</span></button>
+            </template>
+          </div>
+          <section v-if="group.id === 'workbench'" class="sidebar-health" :class="{ 'is-collapsed': healthCollapsed }" :data-collapsed="healthCollapsed ? 'true' : 'false'" aria-label="机器健康">
+            <div class="sidebar-health-heading">
+              <button type="button" class="sidebar-health-toggle" :aria-expanded="!healthCollapsed" :title="healthCollapsed ? '展开机器健康' : '收起机器健康'" @click="healthCollapsed = !healthCollapsed">
+                <span class="status-dot" :class="workspaceOverview.onlineNodes === workspaceOverview.totalNodes && workspaceOverview.totalNodes ? 'active' : 'waiting'" />
+                <span class="sidebar-health-label">机器健康</span>
+                <span class="sidebar-health-count">{{ workspaceOverview.onlineNodes }}/{{ workspaceOverview.totalNodes }}</span>
+              </button>
+              <button type="button" class="icon-button sidebar-health-more" aria-label="查看设备健康详情" title="前往设备" @click="changePage('devices')"><AppIcon name="arrow" :size="14" /></button>
+            </div>
+            <ul v-show="!healthCollapsed" class="sidebar-health-list">
+              <li v-for="node in healthNodes" :key="node.key" class="sidebar-health-node" :data-health="node.state">
+                <button type="button" class="sidebar-health-node-button" @click="changePage('devices')">
+                  <span class="status-indicator" :data-status="node.state === 'online' ? 'succeeded' : node.state === 'stale' ? 'reconciling' : node.state === 'revoked' ? 'revoked' : 'offline'" :data-health="node.state" :aria-label="node.state" />
+                  <span class="sidebar-health-node-name">{{ node.name }}</span>
+                  <span class="sidebar-health-node-workers muted small">{{ node.workers }} Worker</span>
+                </button>
+              </li>
+              <li v-if="!healthNodes.length" class="sidebar-health-empty muted small">尚未注册节点</li>
+            </ul>
+          </section>
+        </template>
       </nav>
-      <button class="nav-item help-nav" :class="{ active: state.page === 'help' }" @click="changePage('help')"><AppIcon name="help" :size="20" /><span>帮助</span></button>
-      <button class="sidebar-avatar" aria-label="个人工作空间与连接设置" @click="showConnection = true"><span class="sidebar-avatar-circle">{{ principalName.slice(0, 1).toUpperCase() }}</span><span>个人工作空间</span><AppIcon name="settings" :size="15" /></button>
+      <button class="nav-item help-nav" :class="{ active: state.page === 'help' }" :aria-current="state.page === 'help' ? 'page' : undefined" @click="changePage('help')"><AppIcon name="help" :size="20" /><span class="nav-item-label">帮助</span></button>
+      <button class="sidebar-avatar" aria-label="个人工作空间与连接设置" @click="showConnection = true"><span class="sidebar-avatar-circle">{{ principalName.slice(0, 1).toUpperCase() }}</span><span>{{ principalName }}</span><AppIcon name="settings" :size="15" /></button>
     </aside>
-    <header class="workspace-header"><div class="workspace-heading"><h1>{{ currentPageTitle }}</h1><span class="workspace-heading-meta">{{ dateLabel }} · {{ greeting }}</span></div><div class="workspace-status-cluster"><span class="connection-pill" :class="{ offline: nodeStatus !== '节点在线' }"><span class="status-dot" :class="nodeStatus === '节点在线' ? 'active' : 'neutral'" />{{ nodeStatus }}</span><span class="protocol-muted">{{ protocolName }}</span><button class="icon-button workspace-refresh-button" :disabled="!!state.busy.workspace || state.credentialState === 'required'" @click="void reloadWorkspace()" aria-label="重新读取工作空间"><AppIcon name="refresh" :size="16" /></button><button class="identity-button" aria-label="打开连接设置" @click="showConnection = true"><AppIcon name="settings" :size="16" /><span class="identity-principal">{{ principalName }}</span><span class="identity-action">连接设置</span></button></div></header>
-    <div v-if="state.credentialState === 'required'" class="connection-banner auth-warning" role="alert"><AppIcon name="lock" :size="17" /><span><strong>需要更新客户端凭据。</strong>这里显示的任务和列表只是上次读取的数据，未验证为最新；不能凭此创建、授权、审批或重新执行。更新连接不会结束原处正在运行的Worker。</span><button class="button secondary small-button" @click="showConnection = true">更新凭据</button></div>
-    <div v-else-if="state.connected === false" class="connection-banner" data-testid="client-read-stale" role="alert">
-      <AppIcon name="warning" :size="17" />
+    <header class="workspace-header workspace-topbar">
+      <div class="workspace-heading">
+        <button v-if="sidebarCollapsed" class="icon-button sidebar-expand-topbar" type="button" aria-label="展开侧边栏" title="展开侧边栏" @click="toggleSidebar"><AppIcon name="menu" :size="16" /></button>
+        <h1>{{ currentPageTitle }}</h1>
+        <div v-if="canSwitchWorkbenchMode" class="workbench-mode-switch" data-testid="workbench-mode-switch" role="group" aria-label="工作台模式">
+          <button type="button" class="mode-switch-button" :class="{ selected: conversationMode === 'conversation' }" :aria-pressed="conversationMode === 'conversation'" @click="setConversationMode('conversation')">会话编排</button>
+          <button type="button" class="mode-switch-button" :class="{ selected: conversationMode === 'precise' }" :aria-pressed="conversationMode === 'precise'" @click="setConversationMode('precise')">单票精确</button>
+        </div>
+      </div>
+      <div class="workspace-status-cluster">
+        <span class="connection-pill" :class="{ offline: nodeStatus !== '节点在线' }"><span class="status-dot" :class="nodeStatus === '节点在线' ? 'active' : 'neutral'" />{{ nodeStatus }}</span>
+        <button class="icon-button workspace-refresh-button" :disabled="!!state.busy.workspace || state.credentialState === 'required'" @click="void reloadWorkspace()" aria-label="重新读取工作空间"><AppIcon name="refresh" :size="16" /></button>
+        <button v-if="state.page === 'conversation'" type="button" class="button secondary inspector-toggle" :class="{ 'is-active': inspectorOpen }" :aria-pressed="inspectorOpen" :aria-expanded="inspectorOpen" aria-controls="context-inspector" data-testid="toggle-inspector" @click="toggleInspector"><AppIcon name="panel" :size="15" /><span>检视器</span><span v-if="inspectorBadge" class="inspector-badge" aria-label="活跃阶段数">{{ inspectorBadge }}</span></button>
+      </div>
+    </header>
+    <div v-if="state.credentialState === 'required'" class="connection-banner system-status-strip auth-warning" data-status-priority="credential" role="alert"><AppIcon name="lock" :size="16" /><span><strong>需要更新客户端凭据。</strong>这里显示的任务和列表只是上次读取的数据，未验证为最新；不能凭此创建、授权、审批或重新执行。更新连接不会结束原处正在运行的Worker。</span><button class="button secondary small-button" @click="showConnection = true">更新凭据</button></div>
+    <div v-else-if="state.connected === false" class="connection-banner system-status-strip" data-status-priority="stale" data-testid="client-read-stale" role="alert">
+      <AppIcon name="warning" :size="16" />
       <span><strong>与中心的读取已中断。</strong>若已加载，以下为此前快照，不保证是最新状态。这里指的是客户端与中心的连接，不等同于Worker离线或桌面任务已停止；恢复后请核对任务，不盲目重提结果不确定的操作。</span>
       <button class="text-link" :disabled="!!state.busy.workspace" @click="void reloadWorkspace()">重新读取最新状态</button>
     </div>
-    <div v-else-if="state.errors.workspace" class="connection-banner" role="alert"><AppIcon name="warning" :size="17" /><span>{{ state.errors.workspace }}</span><button class="text-link" @click="void reloadWorkspace()">重试</button><button class="button secondary small-button" @click="showConnection = true">连接设置</button></div>
+    <div v-else-if="state.errors.workspace || preferenceError" class="connection-banner system-status-strip" data-status-priority="error" role="alert"><AppIcon name="warning" :size="16" /><span>{{ state.errors.workspace || preferenceError }}</span><button v-if="state.errors.workspace" class="text-link" @click="void reloadWorkspace()">重试</button><button class="button secondary small-button" @click="showConnection = true">连接设置</button></div>
     <main id="workspace-content" class="workspace-content" :data-snapshot-state="snapshotState" :class="{ 'is-conversation-layout': state.page === 'conversation', 'has-selected-ticket': ticketOpen, 'conversation-workbench-active': state.page === 'conversation' && !ticketOpen && conversationMode === 'conversation' }" tabindex="-1">
       <div v-if="state.busy.workspace && !state.bootstrap" class="workspace-loading" role="status"><span class="logo-loader">l.</span><span class="spinner dark" /><p>正在连接你的工作空间…</p></div>
       <template v-else-if="state.page === 'conversation'">
-        <section class="conversation-column" :class="{ 'is-workbench-column': !ticketOpen && !exactConversationMode }" aria-label="任务对话">
-          <div v-if="!ticketOpen && !exactConversationMode" class="workbench-topbar">
-            <div class="workbench-topbar-copy"><span class="eyebrow">Your agents. Your machines. One conversation.</span><h1>一个会话，调动你的机器<span class="purple-period">。</span></h1><p class="intro-text">自然语言先形成可审查提案，授权与执行只由你的明确操作触发。</p></div>
-            <div class="conversation-mode-switch" role="group" aria-label="对话输入模式"><button type="button" class="filter-tab" :class="{ selected: conversationMode === 'conversation' }" :aria-pressed="conversationMode === 'conversation'" @click="setConversationMode('conversation')">会话分发模式</button><button type="button" class="filter-tab" :class="{ selected: conversationMode === 'precise' }" :aria-pressed="conversationMode === 'precise'" @click="setConversationMode('precise')">单票精确模式</button></div>
+        <section class="conversation-column" :class="{ 'is-workbench-column': !ticketOpen && !exactConversationMode, 'is-exact-stage': !ticketOpen && !!exactConversationMode }" aria-label="任务对话">
+          <div v-if="!ticketOpen && !exactConversationMode" class="conversation-workbench" data-testid="conversation-workbench" :data-has-run="!!selectedConversationRun">
+            <ConversationThread
+              :detail="conversationState.detail" :projects="projects" :nodes="nodes"
+              :busy="!!state.busy['conversation-write']" :read-busy="conversationReadBusy" :error="state.errors['conversation-write']"
+              :approvals="conversationState.approvals"
+              @message="sendMessage" @approve="approveRun" @discard="discardRun" @cancel="cancelRun"
+              @select-run="onSelectRun" @open-ticket="onTicketOpen" @manual-mode="setConversationMode('precise')"
+              @new-conversation="newConversation"
+            />
           </div>
-          <div v-if="!ticketOpen && exactConversationMode" class="conversation-mode-switch" role="group" aria-label="对话输入模式"><button type="button" class="filter-tab" :class="{ selected: conversationMode === 'conversation' }" :aria-pressed="conversationMode === 'conversation'" @click="setConversationMode('conversation')">会话分发模式</button><button type="button" class="filter-tab" :class="{ selected: conversationMode === 'precise' }" :aria-pressed="conversationMode === 'precise'" @click="setConversationMode('precise')">单票精确模式</button></div>
-          <template v-if="!ticketOpen && exactConversationMode">
-          <div class="conversation-intro"><div class="greeting">{{ greeting }}，欢迎回来</div><h1>把事情交给 Loom<span class="purple-period">。</span></h1><p class="intro-text">从目标开始，项目、执行与证据都清晰可见。</p>
-            <div v-if="!projects.length && !state.busy.workspace" class="first-project-callout"><AppIcon name="projects" :size="18" /><div><strong>先认识你的一个真实项目</strong><p>从已存在的目录开始，默认只读。不会用假数据填满这里。</p></div><button class="button secondary" @click="showProjects = true">添加项目<AppIcon name="arrow" :size="15" /></button></div>
-            <TicketComposer v-if="projects.length" :projects="projects" :is-new="true" :busy="state.busy.composer" :error="state.errors.composer" @submit="saveTicket" @add-project="showProjects = true" />
-            <div class="composer-secondary-bar"><button class="button secondary planner-entry" :aria-expanded="planningOpen" @click="planningOpen = !planningOpen"><AppIcon name="sparkle" :size="15" />{{ planningOpen ? '收起 Plan 草案' : '先制作只读 Plan 草案' }}</button><button class="button secondary source-open-button" @click="openSourceWork"><AppIcon name="conversation" :size="15" />打开受限 Source</button><span class="muted small">仅查看或规划，不会自行创建授权</span></div>
-            <section v-if="planningOpen" class="composer planner-composer" aria-label="只读规划">
-              <PlanDraftEditor :draft="state.planDraft" :busy="state.busy['plan-write']" :error="state.errors['plan-write']" :project-options="planProjectOptions" :grant-options="planGrantOptions" :binding-options="planBindingOptions" :node-options="planNodeOptions" :installation-options="planInstallationOptions" :worker-options="planWorkerOptions" :memory-options="planMemoryOptions" @generate="createPlanDraft" @edit="editPlanDraft" @discard="discardPlanDraft" @confirm="confirmPlanDraft" />
-            </section>
-            <div class="quiet-promise"><AppIcon name="shield" :size="14" />你的数据留在你的网络里，重要决定由你来做。</div>
-          </div>
-            <TicketList :tickets="tickets.slice(0, 20)" :projects="projects" :selected-id="state.selectedTicketId" @select="selectTask" />
-          </template>
           <template v-else-if="!ticketOpen">
-            <div class="conversation-workbench" data-testid="conversation-workbench" :data-has-run="!!selectedConversationRun" :data-rail-collapsed="conversationRailCollapsed">
-              <ConversationList :conversations="conversationState.conversations" :selected-id="conversationState.selectedConversationId" :busy="conversationReadBusy || !!state.busy['conversation-write']" :error="state.errors['conversation-list']" :collapsed="conversationRailCollapsed" @select="id => void selectConversation(id)" @create="newConversation" @toggle-collapse="conversationRailCollapsed = !conversationRailCollapsed" />
-              <ConversationThread :detail="conversationState.detail" :projects="projects" :nodes="nodes" :busy="!!state.busy['conversation-write']" :read-busy="conversationReadBusy" :error="state.errors['conversation-write']" :approvals="conversationState.approvals" @message="sendMessage" @approve="approveRun" @discard="discardRun" @cancel="cancelRun" @select-run="selectConversationRun" @open-ticket="selectTask" @manual-mode="setConversationMode('precise')" />
-              <StageGraph :run="selectedConversationRun" :nodes="nodes" @open-ticket="selectTask" />
-            </div>
-            <details class="legacy-composer-disclosure" open>
-              <summary>单票精确工具（保留原路由与控件 ID）</summary>
-              <p class="hint">兼容既有单票流程；操作只影响当前明确创建的 Ticket，与会话提案分开归属。</p>
-              <TicketComposer v-if="projects.length" :projects="projects" :is-new="true" :busy="state.busy.composer" :error="state.errors.composer" @submit="saveTicket" @add-project="showProjects = true" />
-              <div v-else class="first-project-callout"><AppIcon name="projects" :size="18" /><div><strong>先认识你的一个真实项目</strong><p>从已存在的目录开始，默认只读。</p></div><button class="button secondary" @click="showProjects = true">添加项目</button></div>
-              <div class="composer-secondary-bar"><button class="button secondary planner-entry" :aria-expanded="planningOpen" @click="planningOpen = !planningOpen"><AppIcon name="sparkle" :size="15" />{{ planningOpen ? '收起 Plan 草案' : '先制作只读 Plan 草案' }}</button><button class="button secondary source-open-button" @click="openSourceWork"><AppIcon name="conversation" :size="15" />打开受限 Source</button><span class="muted small">仅查看或规划，不会自行创建授权</span></div>
-              <section v-if="planningOpen" class="composer planner-composer" aria-label="只读规划"><PlanDraftEditor :draft="state.planDraft" :busy="state.busy['plan-write']" :error="state.errors['plan-write']" :project-options="planProjectOptions" :grant-options="planGrantOptions" :binding-options="planBindingOptions" :node-options="planNodeOptions" :installation-options="planInstallationOptions" :worker-options="planWorkerOptions" :memory-options="planMemoryOptions" @generate="createPlanDraft" @edit="editPlanDraft" @discard="discardPlanDraft" @confirm="confirmPlanDraft" /></section>
-              <div class="legacy-ticket-preview">
-                <TicketList :tickets="tickets.slice(0, 5)" :projects="projects" :selected-id="state.selectedTicketId" @select="selectTask" />
-                <button v-if="tickets.length > 5" type="button" class="text-link legacy-ticket-full-link" @click="setConversationMode('precise')">切换到单票精确模式管理完整列表（共 {{ tickets.length }} 个任务）</button>
+            <div class="precise-workbench" data-testid="precise-workbench">
+              <div class="precise-workbench-composer">
+                <div v-if="!projects.length && !state.busy.workspace" class="first-project-callout"><AppIcon name="projects" :size="18" /><div><strong>先认识你的一个真实项目</strong><p>从已存在的目录开始，默认只读。不会用假数据填满这里。</p></div><button class="button secondary" @click="showProjects = true">添加项目<AppIcon name="arrow" :size="15" /></button></div>
+                <TicketComposer v-if="projects.length" :projects="projects" :is-new="true" :busy="state.busy.composer" :error="state.errors.composer" @submit="saveTicket" @add-project="showProjects = true" />
+                <div class="composer-secondary-bar"><button class="button secondary planner-entry" :aria-expanded="planningOpen" @click="planningOpen = !planningOpen"><AppIcon name="sparkle" :size="15" />{{ planningOpen ? '收起 Plan 草案' : '先制作只读 Plan 草案' }}</button><button class="button secondary source-open-button" @click="openSourceWork"><AppIcon name="conversation" :size="15" />打开受限 Source</button><span class="muted small">仅查看或规划，不会自行创建授权</span></div>
+                <section v-if="planningOpen" class="composer planner-composer" aria-label="只读规划">
+                  <PlanDraftEditor :draft="state.planDraft" :busy="state.busy['plan-write']" :error="state.errors['plan-write']" :project-options="planProjectOptions" :grant-options="planGrantOptions" :binding-options="planBindingOptions" :node-options="planNodeOptions" :installation-options="planInstallationOptions" :worker-options="planWorkerOptions" :memory-options="planMemoryOptions" @generate="createPlanDraft" @edit="editPlanDraft" @discard="discardPlanDraft" @confirm="confirmPlanDraft" />
+                </section>
               </div>
-            </details>
+              <div class="precise-workbench-queue">
+                <TicketList :tickets="tickets.slice(0, 20)" :projects="projects" :selected-id="state.selectedTicketId" @select="onTicketOpen" />
+              </div>
+            </div>
           </template>
           <template v-else>
             <div v-if="state.busy.detail" class="workspace-loading" role="status"><span class="spinner dark" /><p>正在读取任务与授权证据…</p></div>
@@ -482,10 +556,21 @@ onBeforeUnmount(() => { stopPolling(); stopConversationPolling(); document.remov
             <TicketDetail v-if="ticket && !state.busy.detail" :ticket="ticket" :projects="projects" :artifacts="state.artifacts" :busy="state.busy['ticket-write']" :artifact-busy="Object.keys(state.busy).some(k => k.startsWith('artifact:') && state.busy[k])" :errors="state.errors" :download-busy="state.busy" @cancel="ticketCancel" @retry="ticketRetry" @extend-budget="extendBudget" @approve="approval" @artifact="artifact => ticket && void loadArtifact(ticket.id, artifact)" @download="artifact => ticket && void downloadArtifact(ticket.id, artifact)" @close="startNewTicket" />
           </template>
         </section>
-        <ActivityPanel :class="{ 'mobile-inline-activity': ticketOpen }" :ticket="ticketOpen ? ticket : null" :audit="state.audit" :expanded="ticketOpen ? state.preferences.expanded : expanded" :preferences="state.preferences" :preferences-busy="!!state.busy[state.selectedTicketId ? `preferences:ticket:${state.selectedTicketId}` : 'preferences:global']" :audit-error="state.errors.audit" :online-nodes="workspaceOverview.onlineNodes" :total-nodes="workspaceOverview.totalNodes" :pending-approvals="workspaceOverview.pendingApprovals" :pending-reconcile="workspaceOverview.pendingReconcile" @open-ticket="id => void selectTask(id)" @save="(value, sender) => { const id = state.selectedTicketId ?? undefined; void updatePreferences(value, sender, id) }" />
+        <ContextInspector
+          id="context-inspector"
+          class="mobile-inline-inspector"
+          :open="inspectorOpen" :tab="inspectorTab" :run="selectedConversationRun" :nodes="nodes"
+          :ticket="ticketOpen ? ticket : null" :audit="state.audit" :expanded="ticketOpen ? state.preferences.expanded : expanded"
+          :preferences="state.preferences"
+          :preferences-busy="!!state.busy[state.selectedTicketId ? `preferences:ticket:${state.selectedTicketId}` : 'preferences:global']"
+          :audit-error="state.errors.audit" :projects="projects" :selected-stage-id="selectedStageId" :ticket-open="ticketOpen"
+          @close="closeInspector" @update:tab="value => inspectorTab = value" @select-stage="id => selectedStageId = id"
+          @open-ticket="id => ticketOpen ? selectTask(id) : openTicketInspector(id)" @expand-ticket="id => { selectTask(id); inspectorTab = 'activity' }"
+          @save="(value, sender) => { const id = state.selectedTicketId ?? undefined; void updatePreferences(value, sender, id) }"
+        />
       </template>
       <InstallPlansView v-else-if="state.page === 'plans'" :plans="state.installPlans" :policy="state.installPlanPolicy" :loading="state.busy.plans" :busy="state.busy['plan-write']" :error="state.errors['plan-write']" :read-error="state.errors.plans" @create="createPlan" @approve="approveTarget" @rollback="rollbackTarget" @observe="observeTarget" @refresh="void loadInstallPlans()" />
-      <ActivityView v-else-if="state.page === 'activity'" :tickets="tickets" :projects="projects" :audit="state.audit" @select="selectTask" />
+      <ActivityView v-else-if="state.page === 'activity'" :tickets="tickets" :projects="projects" :audit="state.audit" @select="onTicketOpen" />
       <template v-else-if="state.page === 'devices'">
         <DevicesView ref="devicesView" :nodes="nodes" :projects="projects" :grants="state.grants" :evaluations="imageEvaluations" :busy="state.busy.enrollment" :revoke-busy="!!state.busy['node-write'] || !!state.busy.resources" :revoke-error="state.errors['node-write']" :loading="state.busy.resources" :inventory="state.modelInventory" :inventory-loading="state.busy.models" :inventory-error="state.errors.models" @enroll="void enroll()" @revoke="revokeNodeWithConfirmation" @refresh-inventory="void loadModelInventory()" @assess-image="args => void assessImageAvailability(args.node, args.grant)" />
         <p v-if="state.errors.enrollment" class="form-error" role="alert">{{ state.errors.enrollment }}</p>
@@ -495,7 +580,6 @@ onBeforeUnmount(() => { stopPolling(); stopConversationPolling(); document.remov
       <MemoriesView v-else-if="state.page === 'memories'" :memories="state.memories" :candidates="memoryCandidateData" :projects="projects" :busy="state.busy['memory-write']" :error="state.errors['memory-write'] || (!state.busy.resources ? state.errors.resources : '')" @save="value => void saveMemory(value)" @delete="removeMemory" @review="reviewCandidate" @edit="editCandidate" @source="selectTask" />
       <AccessView v-else-if="state.page === 'access'" :grants="state.grants" :projects="projects" :nodes="nodes" :busy="state.busy['grant-write']" :error="state.errors['grant-write'] || (!state.busy.resources ? state.errors.resources : '')" @create="grantCreate" @revoke="revokeGrantWithConfirmation" />
       <HelpView v-else @connect="showConnection = true" />
-      <p v-if="preferenceError" class="preferences-error" role="status">{{ preferenceError }}</p>
     </main>
     <button v-if="showMobileNewTask" class="mobile-new-task button primary" aria-label="新建任务" @click="focusNewTask"><AppIcon name="plus" :size="20" /></button>
     <nav class="mobile-tabs" aria-label="移动端工作空间"><button v-for="item in navItems.slice(0, 4)" :key="item.page" :class="{ active: state.page === item.page }" :aria-current="state.page === item.page ? 'page' : undefined" @click="changePage(item.page)"><AppIcon :name="item.icon" :size="20" /><span>{{ item.label }}</span></button><button :class="{ active: showMore || ['memories', 'skills', 'plans', 'access', 'help'].includes(state.page) }" :aria-expanded="showMore" @click="toggleMore"><AppIcon name="menu" :size="20" /><span>更多</span></button></nav>
