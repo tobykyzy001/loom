@@ -99,7 +99,7 @@ const workspaceOverview = computed(() => ({
 const sourceModal = ref<HTMLElement | null>(null)
 const sourceTrigger = ref<HTMLElement | null>(null)
 const ticketOpen = computed(() => state.page === 'conversation' && !!state.selectedTicketId)
-const preferenceError = computed(() => Object.entries(state.errors).filter(([key, message]) => key.startsWith('preferences:') && message).map(([, message]) => message).join(' '))
+const preferenceError = computed(() => state.credentialState === 'required' ? '' : Object.entries(state.errors).filter(([key, message]) => key.startsWith('preferences:') && message).map(([, message]) => message).join(' '))
 const sourceError = computed(() => sourceFeedback.value || sourceOperationError())
 const planProjectOptions = computed<PlanResourceOption[]>(() => projects.value.map(project => ({ id: project.id, label: project.name, disabled: false })))
 const planGrantOptions = computed<PlanResourceOption[]>(() => state.grants.map(grant => ({ id: grant.id, label: `${grant.project_id} · ${grant.worker_id ?? 'worker 未知'} · ${grantOperationsSummary(grant.operations)}`, disabled: !!grant.revoked_at })))

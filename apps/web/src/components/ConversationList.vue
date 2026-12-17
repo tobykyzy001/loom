@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import type { Conversation } from '../api/conversations'
+import AppIcon from './AppIcon.vue'
 
 defineProps<{ conversations: Conversation[]; selectedId: string | null; busy?: boolean; error?: string; collapsed?: boolean }>()
 const emit = defineEmits<{ select: [id: string]; create: []; 'toggle-collapse': [] }>()

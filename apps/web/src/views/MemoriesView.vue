@@ -76,9 +76,9 @@ function submit() {
 .memories-view .memory-form .modal-actions { flex-wrap: wrap; }
 .memories-view .memory-form .modal-actions .button { font-size: 13px; }
 .memories-view .memory-form .form-error { font-size: 12px; }
-.memories-view .memory-list-heading { align-items: flex-start; margin-bottom: 14px; }
+.memories-view .memory-list-heading { align-items: center; margin-bottom: 14px; }
 .memories-view .memory-list-heading h2 { color: var(--text-primary, var(--ink)); font-size: 16px; font-weight: 600; line-height: 1.4; }
-.memories-view .memory-list-heading select { max-width: 160px; min-width: 0; padding: 8px 10px; color: var(--text-secondary, var(--muted)); background: var(--bg-surface, var(--card)); border-color: var(--border-subtle, var(--line)); border-radius: var(--radius-md, 8px); font-size: 12px; }
+.memories-view .memory-list-heading select { width: auto; min-width: 120px; max-width: 200px; padding: 6px 10px; color: var(--text-secondary, var(--muted)); background: var(--bg-surface, var(--card)); border-color: var(--border-subtle, var(--line)); border-radius: var(--radius-md, 8px); font-size: 12px; }
 .memories-view .memory-item { margin-bottom: 12px; padding: 18px; border-color: var(--border-subtle, var(--line)); border-radius: var(--radius-lg, 12px); }
 .memories-view .memory-item > p { color: var(--text-primary, var(--ink)); font-size: 14px; line-height: 1.65; overflow-wrap: anywhere; }
 .memories-view .memory-item-top { gap: 10px; }
