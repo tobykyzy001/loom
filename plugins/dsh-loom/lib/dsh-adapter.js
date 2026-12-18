@@ -609,9 +609,12 @@ export class DshAdapter {
     try {
       const objective = typeof assignment.objective === 'string' && assignment.objective
         ? assignment.objective : `Perform the authorized ${assignment.kind} operation.`
+      // dispatchInput is a read-only context view verified by the dispatcher.
+      // It is deliberately separate from provenance: no parent/child Session is
+      // inferred for cross-machine relay, unlike the old scoped_fixture route.
       const content = [{ type: 'text', text: objective + (config.provenance
          ? `\nVerified source delegation: call only the scoped delegated HTML tool. LOOM_FIXTURE_DELEGATE parent_artifact=${config.provenance.ref.artifact_id} sha256=${config.provenance.ref.sha256}`
-         : '') }]
+         : '') + (config.dispatchInput?.prompt ? `\n\n${config.dispatchInput.prompt}` : '') }]
       if (tracked) tracked.request_started = true
       try {
         agent.followup(Object.freeze({ id: randomUUID(), role: 'user', content: Object.freeze(content), source: Object.freeze({ kind: 'loom' }) }))

@@ -14,38 +14,7 @@ pub struct CancelOutcome {
 
 pub fn cancel(store: &Store, ticket: &str) -> Result<CancelOutcome> {
     store.conn().execute("BEGIN IMMEDIATE", [])?;
-    let result = (|| -> Result<CancelOutcome> {
-        let t = store.get("tickets", ticket)?.context("ticket not found")?;
-        let status = t["status"].as_str().unwrap_or_default();
-        let duplicate = t["cancel_requested"] == true || status == "cancel_requested";
-        if duplicate || status == "succeeded" {
-            return Ok(CancelOutcome {
-                changed: false,
-                duplicate,
-            });
-        }
-        let at = crate::now();
-        if matches!(status, "pending" | "waiting_approval") {
-            store.conn().execute(
-                "UPDATE tickets SET status='cancelled',cancel_requested=1,updated_at=?1 WHERE id=?2",
-                params![at, ticket],
-            )?;
-        } else {
-            store.conn().execute("UPDATE tickets SET status='cancel_requested',cancel_requested=1,updated_at=?1 WHERE id=?2",params![at,ticket])?;
-        }
-        store.conn().execute("UPDATE assignments SET cancelled_at=?1,lease_expires_at=?1 WHERE ticket_id=?2 AND cancelled_at IS NULL",params![at,ticket])?;
-        store::audit_tx(
-            store.conn(),
-            Some(ticket),
-            "client",
-            "cancel.requested",
-            &json!({"stop_intent":"persistent"}),
-        )?;
-        Ok(CancelOutcome {
-            changed: true,
-            duplicate: false,
-        })
-    })();
+    let result = cancel_in_transaction(store, ticket);
     match result {
         Ok(outcome) => {
             store.conn().execute("COMMIT", [])?;
@@ -56,6 +25,41 @@ pub fn cancel(store: &Store, ticket: &str) -> Result<CancelOutcome> {
             Err(error)
         }
     }
+}
+
+/// The dispatch run cancel endpoint supplies its surrounding BEGIN IMMEDIATE;
+/// this is the exact same stop-intent transition and audit as ordinary cancel.
+pub(crate) fn cancel_in_transaction(store: &Store, ticket: &str) -> Result<CancelOutcome> {
+    let t = store.get("tickets", ticket)?.context("ticket not found")?;
+    let status = t["status"].as_str().unwrap_or_default();
+    let duplicate = t["cancel_requested"] == true || status == "cancel_requested";
+    if duplicate || status == "succeeded" {
+        return Ok(CancelOutcome {
+            changed: false,
+            duplicate,
+        });
+    }
+    let at = crate::now();
+    if matches!(status, "pending" | "waiting_approval") {
+        store.conn().execute(
+            "UPDATE tickets SET status='cancelled',cancel_requested=1,updated_at=?1 WHERE id=?2",
+            params![at, ticket],
+        )?;
+    } else {
+        store.conn().execute("UPDATE tickets SET status='cancel_requested',cancel_requested=1,updated_at=?1 WHERE id=?2",params![at,ticket])?;
+    }
+    store.conn().execute("UPDATE assignments SET cancelled_at=?1,lease_expires_at=?1 WHERE ticket_id=?2 AND cancelled_at IS NULL",params![at,ticket])?;
+    store::audit_tx(
+        store.conn(),
+        Some(ticket),
+        "client",
+        "cancel.requested",
+        &json!({"stop_intent":"persistent"}),
+    )?;
+    Ok(CancelOutcome {
+        changed: true,
+        duplicate: false,
+    })
 }
 #[derive(Clone, Copy)]
 pub(crate) struct ApprovalContext<'a> {

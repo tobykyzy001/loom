@@ -9,6 +9,12 @@ import { credentialSnapshot } from './credential-broker.js'
 import { admissionFence, sameAuthorizedAssignment } from '../src/admission.js'
 import { fixtureCodeTask } from './code-evidence.js'
 import { budgetGuardFor } from './budget-guard.js'
+import { applyDispatchLineage, sameDispatchInput, verifyDispatchInput } from './dispatch-input.js'
+
+const DISPATCH_KINDS = new Set(['read_summary', 'edit_file', 'dsh_agent_turn'])
+function dispatchAdmissionError(code) {
+  return Object.assign(new Error(code), { code, state: 'failed' })
+}
 
 /** Maps verified DSH Agent events to node Sessions, never treating file as DSH execution. */
 export class DshDispatcher {
@@ -54,6 +60,12 @@ export class DshDispatcher {
     return mergeModelCatalogFacts(base, this.modelCatalog)
   }
   sessionRefs() { return [...this.adapter.sequence.entries()].map(([assignment_id, record]) => ({ assignment_id, ...this.adapter.sessionRef(record.agent.session) })) }
+  dispatchBudgetGuard(assignment) {
+    const provider = assignment.provider || this.config.provider
+    const model = assignment.model || this.config.model
+    const deterministic = Boolean(fixtureCodeTask(assignment)) || (provider === 'loom-stub' && model === 'loom-stub-v1')
+    return budgetGuardFor(assignment, { provider, model, deterministic })
+  }
   immutableInput(assignment) {
     // The poll's parsed binding is only a derived view of the immutable request.
     // Verify first; never let a fresher current grant collection replace it.
@@ -65,6 +77,7 @@ export class DshDispatcher {
     if (assignment.kind === 'model_text') {
       try { assignment = this.immutableInput(assignment) } catch { return false }
     }
+    if (Object.hasOwn(assignment, 'dispatch_input') && !DISPATCH_KINDS.has(assignment.kind)) return false
     const previous = this.runner?.state?.data?.assignments?.[assignment.id]
     if (admissionFence(previous, assignment) || (previous && !sameAuthorizedAssignment(previous, assignment))
       || (previous?.cancel_requested && !assignment.cancel_requested)) return false
@@ -104,6 +117,7 @@ export class DshDispatcher {
     // The explicit LocalNode input validator is not shared by an arbitrary
     // LLM tool/provider. Never silently discard that provenance guarantee.
     if (Object.hasOwn(assignment, 'artifact_input') && this.config.delegation_tools !== 'scoped_fixture') return false
+    if (Object.hasOwn(assignment, 'artifact_input') && Object.hasOwn(assignment, 'dispatch_input')) return false
     if (!['read_summary', 'edit_file', 'dsh_agent_turn'].includes(assignment.kind)) return false
     try {
       validateAssignment(assignment, assignment.grant, this.runner.identity)
@@ -111,12 +125,17 @@ export class DshDispatcher {
         throw new Error('Source-code fixture requires explicit opt-in, an actual scoped fixture and the current write Grant')
       }
       const codeTask = this.config.fixture_code_tools ? fixtureCodeTask(assignment) : null
-      if (codeTask) this.active.set(assignment.id, { assignment: structuredClone(assignment), codeTask })
       let provenance
       if (Object.hasOwn(assignment, 'artifact_input')) {
         provenance = await verifiedDelegation({ assignment, runner: this.runner, config: this.config })
-        this.active.set(assignment.id, { assignment, provenance })
       }
+      const dispatchInput = Object.hasOwn(assignment, 'dispatch_input') ? verifyDispatchInput(assignment) : null
+      // A valid input snapshot and its live budget are established before any
+      // Assignment persistence, accepted ACK, Session, Agent or Tool side effect.
+      if (dispatchInput) this.dispatchBudgetGuard(assignment)?.beforeAgent()
+      this.active.set(assignment.id, { assignment: structuredClone(assignment),
+        ...(codeTask ? { codeTask } : {}), ...(provenance ? { provenance } : {}),
+        ...(dispatchInput ? { dispatchInput } : {}) })
       return true
     } catch (error) {
       const code = typeof error.code === 'string' && /^[A-Za-z0-9_.-]{2,80}$/.test(error.code) ? error.code : 'source_verification_failed'
@@ -126,6 +145,9 @@ export class DshDispatcher {
   }
   async executeAssignment(assignment) {
     assignment = this.immutableInput(assignment)
+    if (Object.hasOwn(assignment, 'dispatch_input') && !DISPATCH_KINDS.has(assignment.kind)) {
+      throw dispatchAdmissionError('dispatch_kind_not_supported')
+    }
     const previous = this.runner.state.data.assignments[assignment.id]
     const stale = admissionFence(previous, assignment)
       || (previous?.cancel_requested && !assignment.cancel_requested && 'assignment_already_cancelled')
@@ -172,6 +194,7 @@ export class DshDispatcher {
     if (this.active.get(assignment.id)?.executing) throw new Error('Assignment is already active')
     // Whole task/root/Grant validity and immutable model input are checked before durable
     // admission or side effects. A current placement view cannot rewrite original work.
+    let admittedDispatchInput = null
     try {
       if (assignment.kind === 'model_text') {
         validateAssignment(assignment, assignment.grant, this.runner.identity)
@@ -180,7 +203,27 @@ export class DshDispatcher {
         }
         await validateModelBinding(assignment, this.runner.identity)
       }
-      this.active.set(assignment.id, { ...(this.active.get(assignment.id) || {}), assignment, executing: true })
+      if (DISPATCH_KINDS.has(assignment.kind)) {
+        const preflight = this.active.get(assignment.id)
+        if (preflight?.assignment && !sameAuthorizedAssignment(preflight.assignment, assignment)) {
+          throw dispatchAdmissionError('dispatch_preflight_assignment_changed')
+        }
+        if (Object.hasOwn(assignment, 'dispatch_input')) {
+          if (Object.hasOwn(assignment, 'artifact_input')) throw dispatchAdmissionError('dispatch_conflicting_inputs')
+          admittedDispatchInput = verifyDispatchInput(assignment)
+          // Recheck live budget before persistence/ACK as well as in the adapter;
+          // upstream bytes cannot waive the original execution's resource limits.
+          this.dispatchBudgetGuard(assignment)?.beforeAgent()
+          if ((!preflight?.dispatchInput && !previous)
+            || (preflight?.dispatchInput && !sameDispatchInput(preflight.dispatchInput, assignment))) {
+            throw dispatchAdmissionError('dispatch_preflight_snapshot_mismatch')
+          }
+        } else if (preflight?.dispatchInput) {
+          throw dispatchAdmissionError('dispatch_input_removed_after_preflight')
+        }
+      }
+      this.active.set(assignment.id, { ...(this.active.get(assignment.id) || {}),
+        assignment: structuredClone(assignment), ...(admittedDispatchInput ? { dispatchInput: admittedDispatchInput } : {}), executing: true })
       this.runner.state.data.assignments[assignment.id] = assignment
       await this.runner.state.flush()
     } catch (error) {
@@ -192,7 +235,7 @@ export class DshDispatcher {
     try {
       await this.runner.client.acknowledge({ ticketId: assignment.ticket_id, assignmentId: assignment.id,
         leaseEpoch: assignment.lease_epoch, accepted: true })
-      const { provenance, modelObservation, textRoute } = this.active.get(assignment.id) || {}
+      const { provenance, dispatchInput, modelObservation, textRoute } = this.active.get(assignment.id) || {}
       const provider = assignment.kind === 'model_text' ? textRoute?.provider : assignment.provider || this.config.provider
       const model = assignment.kind === 'model_text' ? textRoute?.model : assignment.model || this.config.model
       // Only the explicit zero-network fixture pair bypasses a missing policy.
@@ -206,6 +249,7 @@ export class DshDispatcher {
         maxTokens: this.config.max_tokens,
         projectRoot: assignment.grant?.project_root,
         provenance,
+        dispatchInput,
         reportLink: (session_ref) => this.runner.client.event({ ticketId: assignment.ticket_id, assignmentId: assignment.id,
           leaseEpoch: assignment.lease_epoch, sessionRef: { ...session_ref,
             ...(provenance ? { delegated_from: { ...provenance.ref, session: provenance.parent_session } } : {}),
@@ -213,6 +257,7 @@ export class DshDispatcher {
       })
       const digest = sha256(canonical({ assignment_id: assignment.id, kind: assignment.kind, objective: assignment.objective,
         ...(assignment.budget_version === undefined ? {} : { budget_version: assignment.budget_version }),
+        ...(dispatchInput ? { dispatch_input: dispatchInput.snapshot } : {}),
         ...(assignment.kind === 'model_text' ? { model_binding: JSON.parse(assignment.content).model_binding,
           grant_digest: assignment.grant_digest, lease_epoch: assignment.lease_epoch } : {}) }))
       return this.runner.state.once(assignment.id, digest, async () => {
@@ -251,7 +296,10 @@ export class DshDispatcher {
           result.artifact_ids = [...new Set([...(result.artifact_ids || []), result.artifact.artifact_id])]
           result.artifacts = [...(result.artifacts || []), metadata]
         }
-        return result
+        // Producers keep their real read/test gates and byte evidence. Only after
+        // those gates return does the dispatcher stamp every new Artifact with
+        // the exact upstream UUID/ArtifactRef sequence; prompt text is not proof.
+        return applyDispatchLineage(result, dispatchInput)
       })
     } finally { this.active.delete(assignment.id) }
   }

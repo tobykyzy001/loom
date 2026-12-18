@@ -74,15 +74,35 @@ export class LocalNodeRunner {
   wiredCapabilities(values = this.capabilities) {
     return this.strategy.transformCapabilities(values)
   }
-  registrationFacts(capabilities = this.capabilities) {
+  registrationFacts(capabilities = this.capabilities, discoveredWorkspaces) {
     const registration = this.registration || {}
     const workerId = registration.workerId || 'default'
     const harnessKind = registration.harnessKind || registration.harness_kind || this.strategy.harnessKind
     const profileId = registration.profileId || registration.profile_id || 'isolated'
+    const inventory = { project_roots: this.projectRoots || {},
+      ...(this.strategy.inventorySource ? { source: this.strategy.inventorySource } : { harness_kind: harnessKind }) }
+    // Discovery is optional and additive: without a result the inventory keeps
+    // its exact legacy keys so existing hosts/tests remain byte-identical.
+    if (Array.isArray(discoveredWorkspaces) && discoveredWorkspaces.length) {
+      inventory.discovered_workspaces = discoveredWorkspaces
+    }
     return { workers: [{ worker_id: workerId, harness_kind: harnessKind, profile_id: profileId,
-      capabilities: this.wiredCapabilities(capabilities) }],
-      inventory: { project_roots: this.projectRoots || {},
-        ...(this.strategy.inventorySource ? { source: this.strategy.inventorySource } : { harness_kind: harnessKind }) } }
+      capabilities: this.wiredCapabilities(capabilities) }], inventory }
+  }
+  /** Optional async discovery hook; undefined when no host discovery source exists. */
+  async discoverWorkspaceFacts() {
+    if (typeof this.options.discoverWorkspaces !== 'function') return undefined
+    try {
+      const discovered = await this.options.discoverWorkspaces()
+      return Array.isArray(discovered) && discovered.length ? discovered : undefined
+    } catch {
+      return undefined
+    }
+  }
+  /** Worker facts plus optional discovery for one authenticated heartbeat. */
+  async heartbeatFacts(capabilities = this.capabilities) {
+    const discovered = await this.discoverWorkspaceFacts()
+    return this.registrationFacts(capabilities, discovered)
   }
   async start({ enrollmentCode, signal } = {}) {
     const stopped = () => {
@@ -114,7 +134,7 @@ export class LocalNodeRunner {
         profileId: this.registration.profileId || this.registration.profile_id || 'isolated', signal })
       stopped()
     }
-    await this.client.heartbeat({ capabilities: this.wiredCapabilities(), ...this.registrationFacts(), signal })
+    await this.client.heartbeat({ capabilities: this.wiredCapabilities(), ...(await this.heartbeatFacts()), signal })
     stopped()
     return this.identity.public
   }
@@ -284,7 +304,14 @@ export class LocalNodeRunner {
   async assertApprovedRoot(assignment, grant) {
     if (!FILE_WORK_KINDS.includes(assignment.kind) || this.projectRoots === undefined) return
     const mapping = this.projectRoots?.[assignment.project_id]
-    if (!mapping) throw new Error('No locally configured ProjectId-to-root mapping; refusing to execute')
+    if (!mapping) {
+      // Adopted host workspaces: a live workspaceRegistry entry with
+      // status() === 'ok' and an exact realpath match is an approved root
+      // without editing the plugin's static project_roots mapping.
+      if (typeof this.options.workspaceRootAllows === 'function'
+        && await this.options.workspaceRootAllows(grant.project_root || grant.root || '')) return
+      throw new Error('No locally configured ProjectId-to-root mapping; refusing to execute')
+    }
     if (resolve(grant.project_root || grant.root || '') !== resolve(mapping)) throw new Error('Center Grant root does not match this node\'s exact approved local project mapping')
     const [approved, configured] = await Promise.all([realpath(grant.project_root || grant.root), realpath(mapping)])
     const allowed = (root) => isAbsolute(root) && root !== sep && root !== resolve(process.env.HOME || '__none__')

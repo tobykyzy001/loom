@@ -266,9 +266,9 @@ function provenanceClass(value: FactProvenance): string { return `provenance-${v
 .plan-step-row, .plan-kind-fields, .plan-confirmation { display: grid; gap: 9px; }
 .plan-resource-fields { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 .plan-resource-fields > legend, .plan-resource-fields > .hint { grid-column: 1 / -1; }
-.resource-field-group { min-width: 0; display: grid; align-content: start; gap: 8px; padding: 12px; border: 1px solid var(--border-subtle); border-radius: var(--radius-md); background: var(--bg-subtle); }
+.resource-field-group { min-width: 0; display: grid; align-content: start; gap: 8px; padding: 12px; border: 1px solid var(--border-hairline); border-radius: var(--radius-md); background: var(--bg-subtle); }
 .combo-resource-control { display: grid; gap: 6px; min-width: 0; }
-.plan-evidence { display: grid; gap: 10px; padding: 16px; border: 1px solid var(--border-subtle); border-radius: var(--radius-md); background: var(--bg-subtle); }
+.plan-evidence { display: grid; gap: 10px; padding: 16px; border: 1px solid var(--border-hairline); border-radius: var(--radius-md); background: var(--bg-subtle); }
 .plan-facts-list, .plan-gaps-list { display: grid; gap: 6px; margin: 0; padding-left: 18px; color: var(--text-secondary); font-size: var(--text-xs); line-height: 1.6; }
 .plan-facts-dl { display: grid; gap: 6px; margin: 0; }
 .plan-facts-dl > div { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; flex-wrap: wrap; font-size: var(--text-xs); }

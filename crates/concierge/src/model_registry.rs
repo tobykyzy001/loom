@@ -1254,7 +1254,7 @@ mod tests {
                 .conn()
                 .query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0))
                 .unwrap(),
-            17
+            crate::store::CURRENT_SCHEMA_VERSION
         );
         assert_eq!(view["source_assignment_digest"], Value::Null);
     }

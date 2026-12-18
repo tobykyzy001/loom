@@ -582,15 +582,15 @@ fn only_exact_controller_mapping_executes_and_project_has_no_cwd_default() {
     assert!(bindings.require("unknown").is_err());
     let state = tmp.path().join("state");
     let artifacts = tmp.path().join("artifacts");
-    let options = NodeOptions {
-        coordinator: "http://127.0.0.1:1".into(),
-        state_dir: state,
-        artifact_dir: artifacts,
+    let options = NodeOptions::new(
+        "http://127.0.0.1:1".into(),
+        state,
+        artifacts,
         bindings,
-        wait_seconds: 1,
-        enrollment_code: None,
-        direct_peers: std::collections::BTreeMap::new(),
-    };
+        1,
+        None,
+        std::collections::BTreeMap::new(),
+    );
     if let Err(error) = LocalNodeRunner::open(options) {
         panic!("runner open failed: {error:#}");
     }

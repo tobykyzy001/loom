@@ -3406,6 +3406,503 @@ async fn explicit_memory_creation_and_audit_fail_together() {
     drop(store);
 }
 
+fn structured_memory_state() -> (tempfile::TempDir, Arc<State>, &'static str, Router) {
+    const TOKEN: &str = "structured-memory-tests-token-123456";
+    let directory = tempfile::tempdir().unwrap();
+    let store = crate::store::Store::open(directory.path()).unwrap();
+    store
+        .set_setting("client_token_hash", &crate::store::hash(TOKEN))
+        .unwrap();
+    store
+        .conn()
+        .execute_batch(
+            "INSERT INTO projects(id,name,root,mode,version,created_at,inventory) VALUES('alpha','Alpha project','/owned/alpha','read_only',1,'2026-01-01T00:00:00Z','{}'),('bravo','Bravo project','/owned/bravo','read_only',1,'2026-01-01T00:00:00Z','{}');",
+        )
+        .unwrap();
+    let state = Arc::new(State {
+        store: Arc::new(Mutex::new(store)),
+        bootstrap_token: TOKEN.into(),
+        bootstrap_token_written: false,
+        web_dir: None,
+        work_changed: Arc::new(tokio::sync::Notify::new()),
+    });
+    let app = router(state.clone());
+    (directory, state, TOKEN, app)
+}
+
+async fn memory_response_json(response: Response) -> (StatusCode, Value) {
+    let status = response.status();
+    let bytes = axum::body::to_bytes(response.into_body(), 64 * 1024)
+        .await
+        .unwrap();
+    let value = if bytes.is_empty() {
+        Value::Null
+    } else {
+        serde_json::from_slice(&bytes).unwrap_or(Value::Null)
+    };
+    (status, value)
+}
+
+#[tokio::test]
+async fn structured_memories_support_category_title_tags_enabled_and_toggle() {
+    let (_directory, _state, token, app) = structured_memory_state();
+    // Create with every structured field set.
+    let created = post_json(
+        &app,
+        "/api/v1/memories".into(),
+        token,
+        json!({
+            "scope":"project","project_id":"alpha",
+            "content":"报告默认用中文，先给结论",
+            "category":"workflow","title":"报告格式",
+            "tags":[" 报告 ","中文","报告"],
+            "enabled":true
+        }),
+    )
+    .await;
+    let (status, memory) = memory_response_json(created).await;
+    assert_eq!(status, StatusCode::OK, "{memory}");
+    assert_eq!(memory["category"], "workflow");
+    assert_eq!(memory["title"], "报告格式");
+    assert_eq!(memory["tags"], json!(["报告", "中文"]));
+    assert_eq!(memory["enabled"], true);
+    assert_eq!(memory["scope"], "project");
+    assert_eq!(memory["project_id"], "alpha");
+    assert_eq!(memory["version"], 1);
+    assert!(memory.get("tags_json").is_none());
+    let memory_id = memory["id"].as_str().unwrap().to_owned();
+
+    // Defaults on create.
+    let created_default = post_json(
+        &app,
+        "/api/v1/memories".into(),
+        token,
+        json!({"scope":"user","content":"用户偏好简洁回答"}),
+    )
+    .await;
+    let (status, default_memory) = memory_response_json(created_default).await;
+    assert_eq!(status, StatusCode::OK, "{default_memory}");
+    assert_eq!(default_memory["category"], "preference");
+    assert_eq!(default_memory["title"], "");
+    assert_eq!(default_memory["tags"], json!([]));
+    assert_eq!(default_memory["enabled"], true);
+    assert_eq!(default_memory["last_used_at"], Value::Null);
+
+    // Invalid values are rejected without changing state.
+    for bad in [
+        json!({"scope":"user","content":"x","category":"unknown"}),
+        json!({"scope":"user","content":"x","category":7}),
+        json!({"scope":"user","content":"x","title":5}),
+        json!({"scope":"user","content":"x","title":"bad\u{0007}title"}),
+        json!({"scope":"user","content":"x","title":"t".repeat(161)}),
+        json!({"scope":"user","content":"x","tags":"not-array"}),
+        json!({"scope":"user","content":"x","tags":[1]}),
+        json!({"scope":"user","content":"x","tags":[""]}),
+        json!({"scope":"user","content":"x","tags":["  "]}),
+        json!({"scope":"user","content":"x","tags":["a\u{0001}"]}),
+        json!({"scope":"user","content":"x","tags":["x".repeat(49)]}),
+        json!({"scope":"user","content":"x","tags":["a","b","c","d","e","f","g","h","i","j","k","l","m"]}),
+        json!({"scope":"user","content":"x","enabled":"yes"}),
+    ] {
+        let response = post_json(&app, "/api/v1/memories".into(), token, bad.clone()).await;
+        let (status, body) = memory_response_json(response).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{bad} => {body}");
+    }
+
+    // Toggle enabled on PATCH without content; other fields are preserved.
+    let toggled = patch_json(
+        &app,
+        format!("/api/v1/memories/{memory_id}"),
+        token,
+        json!({"enabled":false}),
+    )
+    .await;
+    let (status, toggled_body) = memory_response_json(toggled).await;
+    assert_eq!(status, StatusCode::OK, "{toggled_body}");
+    assert_eq!(toggled_body["memory"]["enabled"], false);
+    assert_eq!(toggled_body["memory"]["version"], 2);
+    assert_eq!(
+        toggled_body["memory"]["content"],
+        "报告默认用中文，先给结论"
+    );
+    assert_eq!(toggled_body["memory"]["category"], "workflow");
+    assert_eq!(toggled_body["memory"]["title"], "报告格式");
+    assert_eq!(toggled_body["memory"]["tags"], json!(["报告", "中文"]));
+    assert_eq!(toggled_body["memory"]["scope"], "project");
+    assert_eq!(toggled_body["memory"]["project_id"], "alpha");
+
+    // PATCH with content only preserves category/title/tags/enabled.
+    let content_only = patch_json(
+        &app,
+        format!("/api/v1/memories/{memory_id}"),
+        token,
+        json!({"content":"报告默认用中文，先给结论，再给证据"}),
+    )
+    .await;
+    let (status, content_body) = memory_response_json(content_only).await;
+    assert_eq!(status, StatusCode::OK, "{content_body}");
+    assert_eq!(content_body["memory"]["category"], "workflow");
+    assert_eq!(content_body["memory"]["title"], "报告格式");
+    assert_eq!(content_body["memory"]["tags"], json!(["报告", "中文"]));
+    assert_eq!(content_body["memory"]["enabled"], false);
+    assert_eq!(content_body["memory"]["version"], 3);
+
+    // PATCH with empty body is rejected; invalid content is rejected.
+    let empty_patch = patch_json(
+        &app,
+        format!("/api/v1/memories/{memory_id}"),
+        token,
+        json!({}),
+    )
+    .await;
+    let (status, empty_body) = memory_response_json(empty_patch).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{empty_body}");
+    let blank_content = patch_json(
+        &app,
+        format!("/api/v1/memories/{memory_id}"),
+        token,
+        json!({"content":"   "}),
+    )
+    .await;
+    let (status, blank_body) = memory_response_json(blank_content).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{blank_body}");
+    let invalid_category = patch_json(
+        &app,
+        format!("/api/v1/memories/{memory_id}"),
+        token,
+        json!({"category":"other"}),
+    )
+    .await;
+    let (status, invalid_body) = memory_response_json(invalid_category).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{invalid_body}");
+
+    // GET lists enriched memories.
+    let listed = app
+        .clone()
+        .oneshot(
+            axum::extract::Request::builder()
+                .method("GET")
+                .uri("/api/v1/memories")
+                .header(axum::http::header::AUTHORIZATION, format!("Bearer {token}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let (status, list) = memory_response_json(listed).await;
+    assert_eq!(status, StatusCode::OK, "{list}");
+    let items = list["memories"].as_array().unwrap();
+    assert_eq!(items.len(), 2);
+    let enriched = items.iter().find(|item| item["id"] == memory_id).unwrap();
+    assert_eq!(enriched["enabled"], false);
+    assert_eq!(enriched["tags"], json!(["报告", "中文"]));
+    assert_eq!(enriched["category"], "workflow");
+    assert!(items
+        .iter()
+        .all(|item| item["tags"].is_array() && item["enabled"].is_boolean()));
+
+    // Deleting a memory that is referenced by an accepted suggestion still works.
+    let state = _state.clone();
+    {
+        let store = state.lock().unwrap();
+        store
+            .conn()
+            .execute(
+                "INSERT INTO conversations(id,title,default_project_id,status,created_at,updated_at) VALUES('conv','C','alpha','active','2026-01-01T00:00:00Z','2026-01-01T00:00:00Z')",
+                [],
+            )
+            .unwrap();
+        store
+            .conn()
+            .execute(
+                "INSERT INTO conversation_turns(id,conversation_id,sequence,role,kind,content,metadata_json,created_at) VALUES('turn','conv',1,'user','message','记住','{}','2026-01-01T00:00:00Z')",
+                [],
+            )
+            .unwrap();
+        store
+            .conn()
+            .execute(
+                "INSERT INTO memory_suggestions(id,conversation_id,turn_id,scope,project_id,category,title,content,tags_json,reason,status,memory_id,created_at,updated_at) VALUES('suggestion-linked','conv','turn','project','alpha','workflow','报告格式','报告默认用中文','[]','用户要求','accepted',?1,'2026-01-01T00:00:00Z','2026-01-01T00:00:00Z')",
+                [&memory_id],
+            )
+            .unwrap();
+    }
+
+    let deleted = app
+        .clone()
+        .oneshot(
+            axum::extract::Request::builder()
+                .method("DELETE")
+                .uri(format!("/api/v1/memories/{memory_id}"))
+                .header(axum::http::header::AUTHORIZATION, format!("Bearer {token}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let (status, deleted_body) = memory_response_json(deleted).await;
+    assert_eq!(status, StatusCode::OK, "{deleted_body}");
+    assert_eq!(deleted_body["deleted"], true);
+    let store = state.lock().unwrap();
+    assert!(store.get("memories", &memory_id).unwrap().is_none());
+    let suggestion = store
+        .query(
+            "SELECT * FROM memory_suggestions WHERE id='suggestion-linked'",
+            [],
+        )
+        .unwrap()
+        .remove(0);
+    assert_eq!(suggestion["memory_id"], Value::Null);
+    assert_eq!(suggestion["status"], "accepted");
+    assert!(store.verify_audit().unwrap());
+}
+
+#[tokio::test]
+async fn memory_suggestion_accept_dismiss_and_conflict_rules_are_atomic() {
+    let (_directory, state, token, app) = structured_memory_state();
+    {
+        let store = state.lock().unwrap();
+        let at = "2026-01-01T00:00:00Z";
+        store
+            .conn()
+            .execute(
+                "INSERT INTO conversations(id,title,default_project_id,status,created_at,updated_at) VALUES('conv','Conversation','alpha','active',?1,?1)",
+                [at],
+            )
+            .unwrap();
+        store
+            .conn()
+            .execute(
+                "INSERT INTO conversation_turns(id,conversation_id,sequence,role,kind,content,metadata_json,created_at) VALUES('turn-1','conv',1,'user','message','记住：报告默认用中文','{}',?1),('turn-2','conv',2,'concierge','message','好的，我起草了一条记忆建议','{}',?1)",
+                [at],
+            )
+            .unwrap();
+        for (suggestion, scope, project, content) in [
+            ("s-user", "user", None::<&str>, "报告默认用中文，先给结论"),
+            ("s-project", "project", Some("alpha"), "这个项目统一用 pnpm"),
+            ("s-dismiss", "user", None, "以后只回复要点"),
+        ] {
+            store
+                .conn()
+                .execute(
+                    "INSERT INTO memory_suggestions(id,conversation_id,turn_id,scope,project_id,category,title,content,tags_json,reason,status,memory_id,created_at,updated_at) VALUES(?1,'conv','turn-2',?2,?3,'preference','标题',?4,'[\"偏好\"]','用户明确要求','pending',NULL,?5,?5)",
+                    params![suggestion, scope, project, content, at],
+                )
+                .unwrap();
+        }
+    }
+
+    // GET filters by status and conversation.
+    let listed = app
+        .clone()
+        .oneshot(
+            axum::extract::Request::builder()
+                .method("GET")
+                .uri("/api/v1/memory-suggestions?status=pending&conversation_id=conv")
+                .header(axum::http::header::AUTHORIZATION, format!("Bearer {token}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let (status, list) = memory_response_json(listed).await;
+    assert_eq!(status, StatusCode::OK, "{list}");
+    let suggestions = list["suggestions"].as_array().unwrap();
+    assert_eq!(suggestions.len(), 3);
+    assert!(suggestions.iter().all(|item| item["status"] == "pending"));
+    assert!(suggestions.iter().all(|item| item["tags"].is_array()));
+    let invalid_filter = app
+        .clone()
+        .oneshot(
+            axum::extract::Request::builder()
+                .method("GET")
+                .uri("/api/v1/memory-suggestions?status=bogus")
+                .header(axum::http::header::AUTHORIZATION, format!("Bearer {token}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(invalid_filter.status(), StatusCode::BAD_REQUEST);
+
+    // Accept one-click (no overrides).
+    let accepted = post_json(
+        &app,
+        "/api/v1/memory-suggestions/s-user/accept".into(),
+        token,
+        json!({}),
+    )
+    .await;
+    let (status, accepted_body) = memory_response_json(accepted).await;
+    assert_eq!(status, StatusCode::OK, "{accepted_body}");
+    assert_eq!(accepted_body["accepted"], true);
+    assert_eq!(accepted_body["grant_created"], false);
+    assert_eq!(
+        accepted_body["memory"]["content"],
+        "报告默认用中文，先给结论"
+    );
+    assert_eq!(accepted_body["memory"]["scope"], "user");
+    assert_eq!(accepted_body["memory"]["category"], "preference");
+    assert_eq!(accepted_body["memory"]["enabled"], true);
+    assert_eq!(accepted_body["memory"]["version"], 1);
+    assert_eq!(accepted_body["suggestion"]["status"], "accepted");
+    assert_eq!(
+        accepted_body["suggestion"]["memory_id"],
+        accepted_body["memory"]["id"]
+    );
+    assert!(state.lock().unwrap().list("grants").unwrap().is_empty());
+
+    // Repeated accept is a conflict and creates no extra memory.
+    let repeat = post_json(
+        &app,
+        "/api/v1/memory-suggestions/s-user/accept".into(),
+        token,
+        json!({}),
+    )
+    .await;
+    let (status, repeat_body) = memory_response_json(repeat).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{repeat_body}");
+    assert_eq!(repeat_body["error"]["code"], "suggestion_not_pending");
+    assert_eq!(state.lock().unwrap().list("memories").unwrap().len(), 1);
+
+    // Accept with edit overrides: title/category/tags/scope conversion.
+    let edited = post_json(
+        &app,
+        "/api/v1/memory-suggestions/s-project/accept".into(),
+        token,
+        json!({
+            "content":"这个项目统一使用 pnpm 安装依赖",
+            "title":"包管理器约定",
+            "category":"project_rule",
+            "scope":"project",
+            "project_id":"alpha",
+            "tags":["pnpm","约定"]
+        }),
+    )
+    .await;
+    let (status, edited_body) = memory_response_json(edited).await;
+    assert_eq!(status, StatusCode::OK, "{edited_body}");
+    assert_eq!(
+        edited_body["memory"]["content"],
+        "这个项目统一使用 pnpm 安装依赖"
+    );
+    assert_eq!(edited_body["memory"]["title"], "包管理器约定");
+    assert_eq!(edited_body["memory"]["category"], "project_rule");
+    assert_eq!(edited_body["memory"]["scope"], "project");
+    assert_eq!(edited_body["memory"]["project_id"], "alpha");
+    assert_eq!(edited_body["memory"]["tags"], json!(["pnpm", "约定"]));
+    assert_eq!(edited_body["suggestion"]["status"], "accepted");
+    assert_eq!(edited_body["suggestion"]["title"], "包管理器约定");
+    assert_eq!(edited_body["suggestion"]["category"], "project_rule");
+
+    // A project-scoped suggestion needs an existing registered project.
+    {
+        let at = "2026-01-01T00:00:00Z";
+        let store = state.lock().unwrap();
+        store
+            .conn()
+            .execute(
+                "INSERT INTO memory_suggestions(id,conversation_id,turn_id,scope,project_id,category,title,content,tags_json,reason,status,memory_id,created_at,updated_at) VALUES('s-bad-project','conv','turn-2','user',NULL,'preference','','x','[]','','pending',NULL,?1,?1)",
+                [at],
+            )
+            .unwrap();
+    }
+    let bad_project = post_json(
+        &app,
+        "/api/v1/memory-suggestions/s-bad-project/accept".into(),
+        token,
+        json!({"scope":"project","project_id":"not-registered"}),
+    )
+    .await;
+    let (status, bad_body) = memory_response_json(bad_project).await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{bad_body}");
+    {
+        let store = state.lock().unwrap();
+        let still_pending = store
+            .query(
+                "SELECT status FROM memory_suggestions WHERE id='s-bad-project'",
+                [],
+            )
+            .unwrap()
+            .remove(0);
+        assert_eq!(still_pending["status"], "pending");
+        assert_eq!(
+            store.list("memories").unwrap().len(),
+            2,
+            "failed accept creates no memory"
+        );
+    }
+
+    // Missing suggestion is 404.
+    let missing = post_json(
+        &app,
+        "/api/v1/memory-suggestions/does-not-exist/accept".into(),
+        token,
+        json!({}),
+    )
+    .await;
+    assert_eq!(missing.status(), StatusCode::NOT_FOUND);
+
+    // Dismiss marks dismissed and creates no memory.
+    let dismissed = post_json(
+        &app,
+        "/api/v1/memory-suggestions/s-dismiss/dismiss".into(),
+        token,
+        json!({}),
+    )
+    .await;
+    let (status, dismissed_body) = memory_response_json(dismissed).await;
+    assert_eq!(status, StatusCode::OK, "{dismissed_body}");
+    assert_eq!(dismissed_body["dismissed"], true);
+    assert_eq!(dismissed_body["suggestion"]["status"], "dismissed");
+    assert_eq!(dismissed_body["suggestion"]["memory_id"], Value::Null);
+    assert_eq!(state.lock().unwrap().list("memories").unwrap().len(), 2);
+
+    // Dismissing twice or accepting a dismissed suggestion is a conflict.
+    let dismiss_again = post_json(
+        &app,
+        "/api/v1/memory-suggestions/s-dismiss/dismiss".into(),
+        token,
+        json!({}),
+    )
+    .await;
+    assert_eq!(dismiss_again.status(), StatusCode::CONFLICT);
+    let accept_dismissed = post_json(
+        &app,
+        "/api/v1/memory-suggestions/s-dismiss/accept".into(),
+        token,
+        json!({}),
+    )
+    .await;
+    assert_eq!(accept_dismissed.status(), StatusCode::CONFLICT);
+
+    let store = state.lock().unwrap();
+    let audits = store.audits(None).unwrap();
+    let accepted_audit = audits
+        .iter()
+        .find(|entry| entry["action"] == "memory.suggestion_accepted")
+        .expect("accept audit");
+    assert!(accepted_audit["evidence"]
+        .as_str()
+        .unwrap()
+        .contains("\"authority_changed\":false"));
+    assert_eq!(
+        audits
+            .iter()
+            .filter(|entry| entry["action"] == "memory.suggestion_accepted")
+            .count(),
+        2
+    );
+    assert_eq!(
+        audits
+            .iter()
+            .filter(|entry| entry["action"] == "memory.suggestion_dismissed")
+            .count(),
+        1
+    );
+    assert!(store.verify_audit().unwrap());
+}
+
 async fn post_json(app: &Router, uri: String, token: &str, body: Value) -> Response {
     app.clone()
         .oneshot(
@@ -3536,7 +4033,7 @@ async fn ordinary_ticket_priority_is_strict_and_persisted_through_real_http() {
             priority_ticket(Some(json!(priority))),
         )
         .await;
-        let (status, body) = response_json(response).await;
+        let (status, body) = memory_response_json(response).await;
         assert_eq!(status, StatusCode::OK, "{priority}: {body}");
         assert_eq!(body["priority"], priority);
         assert_eq!(
@@ -3549,7 +4046,7 @@ async fn ordinary_ticket_priority_is_strict_and_persisted_through_real_http() {
         );
     }
     let response = post_json(&app, "/api/v1/tickets".into(), token, priority_ticket(None)).await;
-    let (status, body) = response_json(response).await;
+    let (status, body) = memory_response_json(response).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body["priority"], 0);
     assert_eq!(
@@ -3588,7 +4085,7 @@ async fn source_ticket_rejects_any_priority_without_touching_frozen_provenance()
             }),
         )
         .await;
-        let (status, body) = response_json(response).await;
+        let (status, body) = memory_response_json(response).await;
         assert_eq!(status, StatusCode::FORBIDDEN, "{priority}: {body}");
         assert_eq!(body["error"]["code"], "source_task_scope");
         let event = crate::source_events::lookup_client_event(
@@ -3613,7 +4110,7 @@ async fn waiting_approval_retains_signed_priority_until_explicit_approval() {
         priority_ticket(Some(json!(-70))),
     )
     .await;
-    let (status, body) = response_json(response).await;
+    let (status, body) = memory_response_json(response).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body["status"], "waiting_approval");
     assert_eq!(body["priority"], -70);
@@ -3637,7 +4134,7 @@ async fn waiting_approval_retains_signed_priority_until_explicit_approval() {
         json!({"decision":"approve","approval_id":"priority-approval","reason":"Explicitly authorize this already saved Ticket"}),
     )
     .await;
-    let (status, approved) = response_json(approved).await;
+    let (status, approved) = memory_response_json(approved).await;
     assert_eq!(status, StatusCode::OK, "{approved}");
     assert_eq!(approved["priority"], -70);
     assert_eq!(approved["assignments"].as_array().unwrap().len(), 1);
@@ -4048,8 +4545,8 @@ async fn preferences_report_exact_scope_and_explicit_override() {
             .conn()
             .query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0))
             .unwrap(),
-        17,
-        "preference reads require no schema migration after the additive budget migration"
+        crate::store::CURRENT_SCHEMA_VERSION,
+        "preference reads require no schema migration after the additive memory migration"
     );
     let now = crate::now();
     store
@@ -5057,4 +5554,848 @@ fn fixture_git(root: &Path, home: &Path, args: &[&str]) {
         .output()
         .unwrap();
     assert!(output.status.success());
+}
+
+async fn delete_request(app: &Router, uri: String, token: &str) -> Response {
+    app.clone()
+        .oneshot(
+            axum::extract::Request::builder()
+                .method("DELETE")
+                .uri(uri)
+                .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn agent_skills_crud_covers_import_export_validation_conflict_toggle_and_audit() {
+    let (_directory, state, token, app) = structured_memory_state();
+
+    // Create with structured fields; user scope is the default.
+    let created = post_json(
+        &app,
+        "/api/v1/agent-skills".into(),
+        token,
+        json!({
+            "name": "Code Review",
+            "description": "审查代码变更并给出结论",
+            "instructions": "1. 读取 diff\n2. 指出风险并给出验证命令",
+        }),
+    )
+    .await;
+    let (status, body) = memory_response_json(created).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["skill"]["slug"], "code-review");
+    assert_eq!(body["skill"]["scope"], "user");
+    assert_eq!(body["skill"]["project_id"], Value::Null);
+    assert_eq!(body["skill"]["enabled"], true);
+    assert_eq!(body["skill"]["version"], 1);
+    assert_eq!(body["skill"]["last_used_at"], Value::Null);
+    assert!(body["skill"]["skill_md"]
+        .as_str()
+        .unwrap()
+        .contains("name: Code Review"));
+    assert!(body["skill"]["skill_md"]
+        .as_str()
+        .unwrap()
+        .contains("slug: code-review"));
+    assert_eq!(body["grant_created"], false);
+    let review_id = body["skill"]["id"].as_str().unwrap().to_owned();
+
+    // Duplicate slug in the same scope is a 409 skill_slug_conflict.
+    let duplicate = post_json(
+        &app,
+        "/api/v1/agent-skills".into(),
+        token,
+        json!({
+            "name": "Another Review",
+            "slug": "code-review",
+            "description": "d",
+            "instructions": "x"
+        }),
+    )
+    .await;
+    let (status, conflict) = memory_response_json(duplicate).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{conflict}");
+    assert_eq!(conflict["error"]["code"], "skill_slug_conflict");
+
+    // A different scope or project may reuse the slug.
+    let project_skill = post_json(
+        &app,
+        "/api/v1/agent-skills".into(),
+        token,
+        json!({
+            "name": "Project Review",
+            "slug": "code-review",
+            "description": "项目级审查",
+            "instructions": "项目步骤",
+            "scope": "project",
+            "project_id": "alpha"
+        }),
+    )
+    .await;
+    let (status, body) = memory_response_json(project_skill).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let project_skill_id = body["skill"]["id"].as_str().unwrap().to_owned();
+    // Project scope must reference a registered project, and user scope must not carry one.
+    let missing_project = post_json(
+        &app,
+        "/api/v1/agent-skills".into(),
+        token,
+        json!({"name":"x","description":"d","instructions":"i","scope":"project","project_id":"missing"}),
+    ).await;
+    let (status, missing_project_body) = memory_response_json(missing_project).await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{missing_project_body}");
+    for bad in [
+        json!({"name":"x","description":"d","instructions":"i","scope":"project"}),
+        json!({"name":"x","description":"d","instructions":"i","scope":"user","project_id":"alpha"}),
+        json!({"name":"x","description":"d","instructions":"i","scope":"team"}),
+        json!({"name":"","description":"d","instructions":"i"}),
+        json!({"name":"x","description":"","instructions":"i"}),
+        json!({"name":"x","description":"d","instructions":"   "}),
+        json!({"name":"x","description":"d","instructions":"i","slug":"Bad Slug"}),
+        json!({"name":"x","description":"d","instructions":"i","enabled":"yes"}),
+        json!({"name":"x","description":"d","instructions":"use sk-1234567890abcdef1234"}),
+    ] {
+        let response = post_json(&app, "/api/v1/agent-skills".into(), token, bad.clone()).await;
+        let (status, error) = memory_response_json(response).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{bad} => {error}");
+    }
+
+    // Import a SKILL.md document (folded multi-line description), with overrides.
+    let imported = post_json(
+        &app,
+        "/api/v1/agent-skills".into(),
+        token,
+        json!({
+            "skill_md": "---\nname: PR Review\ndescription: >-\n  Review pull requests.\n  Focus on regressions.\nslug: pr-review\n---\n\n# Steps\n\n1. Read diff\n2. Comment\n",
+            "scope": "user"
+        }),
+    )
+    .await;
+    let (status, imported_body) = memory_response_json(imported).await;
+    assert_eq!(status, StatusCode::OK, "{imported_body}");
+    assert_eq!(imported_body["skill"]["name"], "PR Review");
+    assert_eq!(imported_body["skill"]["slug"], "pr-review");
+    assert_eq!(
+        imported_body["skill"]["description"],
+        "Review pull requests. Focus on regressions."
+    );
+    assert!(imported_body["skill"]["instructions"]
+        .as_str()
+        .unwrap()
+        .contains("1. Read diff"));
+    let imported_id = imported_body["skill"]["id"].as_str().unwrap().to_owned();
+
+    // A SKILL.md without frontmatter falls back to the Markdown heading as name.
+    let heading_import = post_json(
+        &app,
+        "/api/v1/agent-skills".into(),
+        token,
+        json!({"skill_md": "# Debugging Playbook\n\nReproduce first.\n", "description": "调试流程"}),
+    )
+    .await;
+    let (status, heading_body) = memory_response_json(heading_import).await;
+    assert_eq!(status, StatusCode::OK, "{heading_body}");
+    assert_eq!(heading_body["skill"]["name"], "Debugging Playbook");
+
+    // GET detail returns the skill with `skill_md`.
+    let (status, detail) = get_json(&app, format!("/api/v1/agent-skills/{review_id}"), token).await;
+    assert_eq!(status, StatusCode::OK, "{detail}");
+    assert_eq!(detail["skill"]["id"], review_id);
+    assert!(detail["skill"]["skill_md"]
+        .as_str()
+        .unwrap()
+        .starts_with("---\nname: Code Review\nslug: code-review\n"));
+    let (status, _) = get_json(&app, "/api/v1/agent-skills/missing-id".into(), token).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+
+    // PATCH toggles enabled and bumps the version atomically.
+    let toggled = patch_json(
+        &app,
+        format!("/api/v1/agent-skills/{review_id}"),
+        token,
+        json!({"enabled": false}),
+    )
+    .await;
+    let (status, toggled_body) = memory_response_json(toggled).await;
+    assert_eq!(status, StatusCode::OK, "{toggled_body}");
+    assert_eq!(toggled_body["skill"]["enabled"], false);
+    assert_eq!(toggled_body["skill"]["version"], 2);
+    assert_eq!(toggled_body["skill"]["name"], "Code Review");
+    // PATCH a SKILL.md replaces content and slug.
+    let updated_md = patch_json(
+        &app,
+        format!("/api/v1/agent-skills/{imported_id}"),
+        token,
+        json!({"skill_md": "---\nname: PR Review v2\ndescription: 新描述\nslug: pr-review-v2\n---\n\nNew body\n"}),
+    )
+    .await;
+    let (status, updated_body) = memory_response_json(updated_md).await;
+    assert_eq!(status, StatusCode::OK, "{updated_body}");
+    assert_eq!(updated_body["skill"]["slug"], "pr-review-v2");
+    assert_eq!(updated_body["skill"]["name"], "PR Review v2");
+    assert_eq!(updated_body["skill"]["instructions"], "New body");
+    assert_eq!(updated_body["skill"]["version"], 2);
+    // PATCH to a slug colliding with another skill in the same scope is 409.
+    let collided = patch_json(
+        &app,
+        format!("/api/v1/agent-skills/{imported_id}"),
+        token,
+        json!({"slug": "code-review"}),
+    )
+    .await;
+    let (status, collided_body) = memory_response_json(collided).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{collided_body}");
+    assert_eq!(collided_body["error"]["code"], "skill_slug_conflict");
+    // PATCH moving a user skill to project scope requires a registered project,
+    // and switching user->project clears a stale project on user edits.
+    // Moving the user-scoped `code-review` into project `alpha` collides with
+    // the existing project-scoped `code-review` there and is a 409.
+    let move_collision = patch_json(
+        &app,
+        format!("/api/v1/agent-skills/{review_id}"),
+        token,
+        json!({"scope": "project", "project_id": "alpha"}),
+    )
+    .await;
+    let (status, move_collision_body) = memory_response_json(move_collision).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{move_collision_body}");
+    assert_eq!(move_collision_body["error"]["code"], "skill_slug_conflict");
+    // Changing the slug in the same PATCH lets it move cleanly.
+    let moved = patch_json(
+        &app,
+        format!("/api/v1/agent-skills/{review_id}"),
+        token,
+        json!({"scope": "project", "project_id": "alpha", "slug": "code-review-alpha"}),
+    )
+    .await;
+    let (status, moved_body) = memory_response_json(moved).await;
+    assert_eq!(status, StatusCode::OK, "{moved_body}");
+    assert_eq!(moved_body["skill"]["scope"], "project");
+    assert_eq!(moved_body["skill"]["project_id"], "alpha");
+    assert_eq!(moved_body["skill"]["slug"], "code-review-alpha");
+    assert_eq!(moved_body["skill"]["version"], 3);
+
+    // GET list filters by scope, project and enabled.
+    let (status, user_list) = get_json(&app, "/api/v1/agent-skills?scope=user".into(), token).await;
+    assert_eq!(status, StatusCode::OK, "{user_list}");
+    let user_ids: Vec<&str> = user_list["skills"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|skill| skill["id"].as_str())
+        .collect();
+    assert!(user_ids.contains(&imported_id.as_str()));
+    assert!(!user_ids.contains(&review_id.as_str()));
+    assert!(!user_ids.contains(&project_skill_id.as_str()));
+    let (status, alpha_list) = get_json(
+        &app,
+        "/api/v1/agent-skills?scope=project&project_id=alpha".into(),
+        token,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{alpha_list}");
+    assert_eq!(alpha_list["skills"].as_array().unwrap().len(), 2);
+    let (status, disabled_list) =
+        get_json(&app, "/api/v1/agent-skills?enabled=false".into(), token).await;
+    assert_eq!(status, StatusCode::OK, "{disabled_list}");
+    assert!(disabled_list["skills"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|skill| skill["enabled"] == false));
+    let (status, bad_query) = get_json(&app, "/api/v1/agent-skills?scope=team".into(), token).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{bad_query}");
+
+    // DELETE removes the skill and audits it.
+    let deleted = delete_request(
+        &app,
+        format!("/api/v1/agent-skills/{project_skill_id}"),
+        token,
+    )
+    .await;
+    let (status, deleted_body) = memory_response_json(deleted).await;
+    assert_eq!(status, StatusCode::OK, "{deleted_body}");
+    assert_eq!(deleted_body["deleted"], true);
+    assert_eq!(deleted_body["authority_changed"], false);
+    let (status, _) = get_json(
+        &app,
+        format!("/api/v1/agent-skills/{project_skill_id}"),
+        token,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let (status, missing_delete) = memory_response_json(
+        delete_request(&app, "/api/v1/agent-skills/no-such".into(), token).await,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{missing_delete}");
+
+    // Audit events exist, are hash-chained and always declare no authority change.
+    let store = state.lock().unwrap();
+    assert!(store.verify_audit().unwrap());
+    for action in [
+        "agent_skill.created",
+        "agent_skill.updated",
+        "agent_skill.deleted",
+    ] {
+        let rows = store
+            .query("SELECT evidence FROM audits WHERE action=?1", [action])
+            .unwrap();
+        assert!(!rows.is_empty(), "missing audit {action}");
+        for row in rows {
+            let evidence = row["evidence"].as_str().unwrap();
+            assert!(
+                evidence.contains("\"authority_changed\":false"),
+                "{action}: {evidence}"
+            );
+            assert!(
+                evidence.contains("\"grant_created\":false"),
+                "{action}: {evidence}"
+            );
+        }
+    }
+    // Saving/editing/deleting Skills never creates Grants, Tickets or Bindings.
+    let counts = store
+        .query(
+            "SELECT (SELECT COUNT(*) FROM grants) AS g,(SELECT COUNT(*) FROM tickets) AS t,(SELECT COUNT(*) FROM project_bindings) AS b",
+            [],
+        )
+        .unwrap();
+    assert_eq!(counts[0]["g"], 0);
+    assert_eq!(counts[0]["t"], 0);
+    assert_eq!(counts[0]["b"], 0);
+}
+
+const ADOPT_TOKEN: &str = "workspace-adopt-test-token-12345";
+
+fn discovered_workspace_state(
+    node_id: &str,
+    installation_id: &str,
+    workspaces: Value,
+    workers: Value,
+) -> Arc<State> {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.keep();
+    let store = crate::store::Store::open(&path).unwrap();
+    store
+        .set_setting("client_token_hash", &crate::store::hash(ADOPT_TOKEN))
+        .unwrap();
+    let at = crate::now();
+    store
+        .conn()
+        .execute(
+            "INSERT INTO nodes(id,installation_id,public_key,token_hash,status,capabilities,workers,inventory,registered_at,last_heartbeat) VALUES(?1,?2,'','','online',?3,?4,?5,?6,?6)",
+            params![
+                node_id,
+                installation_id,
+                json!([{"ticket_kind":"read_summary","permission":"read"}]).to_string(),
+                workers.to_string(),
+                json!({"discovered_workspaces": workspaces}).to_string(),
+                at
+            ],
+        )
+        .unwrap();
+    Arc::new(State {
+        store: Arc::new(Mutex::new(store)),
+        bootstrap_token: ADOPT_TOKEN.into(),
+        bootstrap_token_written: false,
+        web_dir: None,
+        work_changed: Arc::new(tokio::sync::Notify::new()),
+    })
+}
+
+fn adopt_workspace_body(path: &str, name: &str, worker: &str) -> Value {
+    let workspace_id = crate::inventory::compute_workspace_id("a".repeat(64).as_str(), "install-1", path);
+    json!({
+        "node_id": "a".repeat(64),
+        "installation_id": "install-1",
+        "workspace_id": workspace_id,
+        "expected_canonical_path": path,
+        "name": name,
+        "mode": "read_only",
+        "bind_worker_ids": if worker.is_empty() { json!([]) } else { json!([worker]) },
+        "grant_operations": []
+    })
+}
+
+fn discovery_entries() -> Value {
+    json!([
+        {"name": "service", "canonical_path": "/home/dev/service", "source": "dsh_workspace_registry", "status": "ok", "markers": [".git"], "git_detected": true, "host_workspace_key": "dsh-1"},
+        {"name": "gone", "canonical_path": "/home/dev/gone", "source": "dsh_workspace_registry", "status": "missing_dir"},
+        {"name": "other", "canonical_path": "/home/dev/other", "source": "directory_scan", "status": "ok", "git_detected": false}
+    ])
+}
+
+fn node_workers_fixture() -> Value {
+    json!([{"worker_id": "acp-dsh", "harness_kind": "acp:dsh", "profile_id": "p1", "status": "online", "capabilities": [{"ticket_kind": "read_summary", "permission": "read"}]}])
+}
+
+#[tokio::test]
+async fn workspace_adopt_creates_project_binding_without_implicit_grant_and_is_idempotent() {
+    let state = discovered_workspace_state(
+        &"a".repeat(64),
+        "install-1",
+        discovery_entries(),
+        node_workers_fixture(),
+    );
+    let app = router(state.clone());
+    let body = adopt_workspace_body("/home/dev/service", "service", "acp-dsh");
+    let (status, response) = response_json(
+        post_json(&app, "/api/v1/workspaces/adopt".into(), ADOPT_TOKEN, body.clone()).await,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{response}");
+    assert_eq!(response["authority_summary"]["project_created"], true);
+    assert_eq!(response["authority_summary"]["bindings_created"], 1);
+    assert_eq!(response["authority_summary"]["grants_created"], 0);
+    assert!(response["grants"].as_array().unwrap().is_empty());
+    let project_id = response["project"]["id"].as_str().unwrap().to_owned();
+    assert_eq!(response["project"]["root"], json!("/home/dev/service"));
+    assert_eq!(response["project"]["mode"], json!("read_only"));
+    assert_eq!(response["project"]["origin_node_id"], json!("a".repeat(64)));
+    assert_eq!(response["project"]["origin_installation_id"], json!("install-1"));
+    assert_eq!(response["project"]["origin_workspace_id"], json!(
+        crate::inventory::compute_workspace_id(&"a".repeat(64), "install-1", "/home/dev/service")
+    ));
+    assert_eq!(response["project"]["inventory"]["location_kind"], json!("host_discovered_workspace"));
+    assert_eq!(response["project"]["inventory"]["form"], json!("working_tree"));
+    assert_eq!(response["bindings"][0]["worker_id"], json!("acp-dsh"));
+    {
+        let store = state.lock().unwrap();
+        // Discovery is not permission: default adoption creates zero Grants.
+        assert_eq!(
+            store.query("SELECT id FROM grants", []).unwrap().len(),
+            0
+        );
+        let audits = store
+            .query(
+                "SELECT action,evidence FROM audits WHERE action IN ('project.adopted_from_discovery','project.binding.approved','grant.created') ORDER BY sequence",
+                [],
+            )
+            .unwrap();
+        assert_eq!(audits.len(), 2);
+        assert_eq!(audits[0]["action"], json!("project.adopted_from_discovery"));
+        assert_eq!(audits[1]["action"], json!("project.binding.approved"));
+        // Audit evidence never stores the raw host absolute path.
+        for audit in &audits {
+            assert!(!audit["evidence"].as_str().unwrap().contains("/home/dev/service"));
+        }
+        assert!(store.verify_audit().unwrap());
+    }
+
+    // Replaying the same adoption is idempotent: no duplicate project, binding or Grant.
+    let (status, again) = response_json(
+        post_json(&app, "/api/v1/workspaces/adopt".into(), ADOPT_TOKEN, body.clone()).await,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{again}");
+    assert_eq!(again["authority_summary"]["project_created"], false);
+    assert_eq!(again["authority_summary"]["bindings_created"], 0);
+    assert_eq!(again["authority_summary"]["grants_created"], 0);
+    assert_eq!(again["project"]["id"], json!(project_id));
+    assert_eq!(again["bindings"][0]["id"], response["bindings"][0]["id"]);
+    {
+        let store = state.lock().unwrap();
+        assert_eq!(store.query("SELECT id FROM projects", []).unwrap().len(), 1);
+        assert_eq!(store.query("SELECT id FROM project_bindings", []).unwrap().len(), 1);
+        assert_eq!(store.query("SELECT id FROM grants", []).unwrap().len(), 0);
+    }
+
+    // GET /api/v1/nodes exposes the reviewed path and live managed state.
+    let (status, nodes) = get_json(&app, "/api/v1/nodes".into(), ADOPT_TOKEN).await;
+    assert_eq!(status, StatusCode::OK, "{nodes}");
+    let node = &nodes["nodes"][0];
+    let workspaces = node["inventory"]["discovered_workspaces"].as_array().unwrap();
+    let adopted = workspaces
+        .iter()
+        .find(|workspace| workspace["canonical_path"] == json!("/home/dev/service"))
+        .unwrap();
+    assert_eq!(adopted["managed_project_id"], json!(project_id));
+    assert_eq!(adopted["bound_worker_ids"], json!(["acp-dsh"]));
+    assert_eq!(adopted["has_active_grant"], false);
+    assert_eq!(adopted["permission_boundary"], json!("discovery_only_not_grant"));
+    let missing = workspaces
+        .iter()
+        .find(|workspace| workspace["canonical_path"] == json!("/home/dev/gone"))
+        .unwrap();
+    assert_eq!(missing["status"], json!("missing_dir"));
+    // A remote host path is not canonicalizable on the coordinator, so the
+    // controller inspection is explicitly null rather than a fabricated path.
+    assert_eq!(
+        node["inventory"]["canonical_project_roots"][&project_id],
+        Value::Null
+    );
+    // The declared root projection carries the reviewed host path.
+    assert_eq!(
+        node["inventory"]["project_roots"][&project_id],
+        json!("/home/dev/service")
+    );
+}
+
+#[tokio::test]
+async fn workspace_adopt_rejects_toctou_missing_dir_unknown_worker_and_write_over_readonly() {
+    let state = discovered_workspace_state(
+        &"a".repeat(64),
+        "install-1",
+        discovery_entries(),
+        node_workers_fixture(),
+    );
+    let app = router(state.clone());
+    let post = |body: Value| {
+        let app = app.clone();
+        async move {
+            response_json(post_json(&app, "/api/v1/workspaces/adopt".into(), ADOPT_TOKEN, body).await)
+                .await
+        }
+    };
+
+    // TOCTOU: the reviewed path differs from the current discovered mapping.
+    let mut toctou = adopt_workspace_body("/home/dev/service", "service", "acp-dsh");
+    toctou["expected_canonical_path"] = json!("/home/dev/other");
+    let (status, body) = post(toctou).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert_eq!(body["error"]["code"], json!("workspace_path_changed"));
+
+    // missing_dir is never adoptable.
+    let missing = adopt_workspace_body("/home/dev/gone", "gone", "acp-dsh");
+    let (status, body) = post(missing).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert_eq!(body["error"]["code"], json!("workspace_directory_missing"));
+
+    // Unknown workspace id is a 404.
+    let mut unknown = adopt_workspace_body("/home/dev/service", "service", "acp-dsh");
+    unknown["workspace_id"] = json!("ws_000000000000000000000000");
+    let (status, body) = post(unknown).await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+    assert_eq!(body["error"]["code"], json!("workspace_not_found"));
+
+    // A Worker not registered on this installation is rejected.
+    let mut unregistered = adopt_workspace_body("/home/dev/service", "service", "acp-other");
+    unregistered["bind_worker_ids"] = json!(["acp-other"]);
+    let (status, body) = post(unregistered).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+    assert_eq!(body["error"]["code"], json!("worker_not_registered"));
+
+    // A write Grant on a read-only project is refused.
+    let mut write_on_readonly = adopt_workspace_body("/home/dev/service", "service", "acp-dsh");
+    write_on_readonly["grant_operations"] = json!(["write"]);
+    let (status, body) = post(write_on_readonly).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+    assert_eq!(body["error"]["code"], json!("project_scope"));
+
+    // Explicit operations without any selected Worker are refused.
+    let mut grant_without_worker = adopt_workspace_body("/home/dev/service", "service", "");
+    grant_without_worker["grant_operations"] = json!(["read"]);
+    let (status, body) = post(grant_without_worker).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+
+    // Unknown fields are refused by the strict DTO.
+    let mut extra = adopt_workspace_body("/home/dev/service", "service", "acp-dsh");
+    extra["grant_id"] = json!("grant-forged");
+    let (status, _) = post(extra).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+
+    // Nothing was written by any rejected request.
+    let store = state.lock().unwrap();
+    assert!(store.query("SELECT id FROM projects", []).unwrap().is_empty());
+    assert!(store.query("SELECT id FROM project_bindings", []).unwrap().is_empty());
+    assert!(store.query("SELECT id FROM grants", []).unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn workspace_adopt_creates_explicit_minimal_grant_only_when_requested() {
+    let state = discovered_workspace_state(
+        &"a".repeat(64),
+        "install-1",
+        discovery_entries(),
+        node_workers_fixture(),
+    );
+    let app = router(state.clone());
+    let mut body = adopt_workspace_body("/home/dev/service", "service", "acp-dsh");
+    body["grant_operations"] = json!(["read"]);
+    let (status, response) = response_json(
+        post_json(&app, "/api/v1/workspaces/adopt".into(), ADOPT_TOKEN, body).await,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{response}");
+    assert_eq!(response["authority_summary"]["grants_created"], 1);
+    let grant = &response["grants"][0];
+    assert_eq!(grant["project_id"], response["project"]["id"]);
+    assert_eq!(grant["node_id"], json!("a".repeat(64)));
+    assert_eq!(grant["installation_id"], json!("install-1"));
+    assert_eq!(grant["worker_id"], json!("acp-dsh"));
+    assert_eq!(grant["operations"], json!(["read"]));
+    assert_eq!(grant["project_binding_id"], response["bindings"][0]["id"]);
+
+    // Re-adoption with the same explicit request never duplicates the Grant.
+    let mut again = adopt_workspace_body("/home/dev/service", "service", "acp-dsh");
+    again["grant_operations"] = json!(["read"]);
+    let (status, second) = response_json(
+        post_json(&app, "/api/v1/workspaces/adopt".into(), ADOPT_TOKEN, again).await,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{second}");
+    assert_eq!(second["authority_summary"]["grants_created"], 0);
+    let store = state.lock().unwrap();
+    assert_eq!(store.query("SELECT id FROM grants", []).unwrap().len(), 1);
+    assert!(store
+        .query("SELECT evidence FROM audits WHERE action='grant.created'", [])
+        .unwrap()
+        .iter()
+        .any(|audit| audit["evidence"].as_str().unwrap().contains("\"source\":\"workspace_adoption\"")));
+}
+
+#[tokio::test]
+async fn workspace_adopt_allows_same_path_on_two_hosts_but_not_twice_on_one_installation() {
+    let host = "a".repeat(64);
+    let state = discovered_workspace_state(
+        &host,
+        "install-1",
+        discovery_entries(),
+        node_workers_fixture(),
+    );
+    let app = router(state.clone());
+    let body = adopt_workspace_body("/home/dev/service", "service", "acp-dsh");
+    let (status, _) = response_json(
+        post_json(&app, "/api/v1/workspaces/adopt".into(), ADOPT_TOKEN, body).await,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    // The same installation cannot re-register the same root at the storage
+    // layer (the API idempotently reuses it), and the unique-index conflict maps
+    // to a structured 409 instead of a generic storage error.
+    let store = state.lock().unwrap();
+    let conflict = store.conn().execute(
+        "INSERT INTO projects(id,name,root,mode,version,created_at,inventory,origin_node_id,origin_installation_id,origin_workspace_id) VALUES('project-dup','service','/home/dev/service','read_only',1,?1,'{}',?2,'install-1','ws_dup')",
+        params![crate::now(), host],
+    );
+    assert!(conflict.is_err(), "host-scoped unique index must reject a duplicate root on the same installation");
+    let api_error = ApiError::from(conflict.unwrap_err());
+    assert_eq!(api_error.status, StatusCode::CONFLICT);
+    assert_eq!(api_error.code, "project_already_registered");
+    // Another installation of the same Node ID is a distinct host origin.
+    store
+        .conn()
+        .execute(
+            "INSERT INTO projects(id,name,root,mode,version,created_at,inventory,origin_node_id,origin_installation_id,origin_workspace_id) VALUES('project-other-install','service','/home/dev/service','read_only',1,?1,'{}',?2,'install-2','ws_dup')",
+            params![crate::now(), host],
+        )
+        .unwrap();
+    // A different host may adopt the same path.
+    store
+        .conn()
+        .execute(
+            "INSERT INTO projects(id,name,root,mode,version,created_at,inventory,origin_node_id,origin_installation_id,origin_workspace_id) VALUES('project-other-host','service','/home/dev/service','read_only',1,?1,'{}',?2,'install-1','ws_other')",
+            params![crate::now(), "b".repeat(64)],
+        )
+        .unwrap();
+    // Coordinator-local projects keep their own global root uniqueness; they
+    // do not collide with host-scoped adoption rows for the same path.
+    store
+        .conn()
+        .execute(
+            "INSERT INTO projects(id,name,root,mode,version,created_at,inventory) VALUES('project-local','service','/home/dev/service','read_only',1,?1,'{}')",
+            params![crate::now()],
+        )
+        .unwrap();
+    let local_dup = store.conn().execute(
+        "INSERT INTO projects(id,name,root,mode,version,created_at,inventory) VALUES('project-local-2','service','/home/dev/service','read_only',1,?1,'{}')",
+        params![crate::now()],
+    );
+    assert!(local_dup.is_err(), "local projects remain globally unique by root");
+}
+
+#[tokio::test]
+async fn workspace_adopt_conflicts_when_existing_project_mode_differs() {
+    let state = discovered_workspace_state(
+        &"a".repeat(64),
+        "install-1",
+        discovery_entries(),
+        node_workers_fixture(),
+    );
+    let app = router(state.clone());
+    let body = adopt_workspace_body("/home/dev/service", "service", "acp-dsh");
+    let (status, _) = response_json(
+        post_json(&app, "/api/v1/workspaces/adopt".into(), ADOPT_TOKEN, body).await,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let mut read_write = adopt_workspace_body("/home/dev/service", "service", "acp-dsh");
+    read_write["mode"] = json!("read_write");
+    let (status, body) = response_json(
+        post_json(&app, "/api/v1/workspaces/adopt".into(), ADOPT_TOKEN, read_write).await,
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert_eq!(body["error"]["code"], json!("project_already_registered"));
+}
+
+#[tokio::test]
+async fn remote_adopted_project_refuses_local_git_probe() {
+    let state = discovered_workspace_state(
+        &"a".repeat(64),
+        "install-1",
+        discovery_entries(),
+        node_workers_fixture(),
+    );
+    let app = router(state.clone());
+    let body = adopt_workspace_body("/home/dev/service", "service", "acp-dsh");
+    let (status, response) = response_json(
+        post_json(&app, "/api/v1/workspaces/adopt".into(), ADOPT_TOKEN, body).await,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{response}");
+    let project_id = response["project"]["id"].as_str().unwrap().to_owned();
+    let (status, probe) = response_json(
+        post_json(
+            &app,
+            format!("/api/v1/projects/{project_id}/probe"),
+            ADOPT_TOKEN,
+            json!({}),
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{probe}");
+    assert_eq!(probe["error"]["code"], json!("remote_host_probe_unsupported"));
+    // A coordinator-local project keeps the existing local probe semantics.
+    let local_root = tempfile::tempdir().unwrap();
+    std::fs::create_dir(local_root.path().join(".git")).ok();
+    state.lock().unwrap().conn().execute(
+        "INSERT INTO projects(id,name,root,mode,version,created_at,inventory) VALUES('project-local','Local',?1,'read_only',1,?2,'{}')",
+        params![local_root.path().to_string_lossy(), crate::now()],
+    ).unwrap();
+    let (status, _) = response_json(
+        post_json(
+            &app,
+            "/api/v1/projects/project-local/probe".into(),
+            ADOPT_TOKEN,
+            json!({}),
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn discovered_workspace_paths_never_reach_model_brain_or_tools() {
+    const SECRET: &str = "/secret/discovered/repo";
+    let state = discovered_workspace_state(
+        &"a".repeat(64),
+        "install-1",
+        json!([
+            {"name": "repo", "canonical_path": SECRET, "source": "directory_scan", "status": "ok", "markers": [".git", "Cargo.toml"], "git_detected": true},
+            {"name": "gone", "canonical_path": "/secret/discovered/gone", "source": "directory_scan", "status": "missing_dir"}
+        ]),
+        node_workers_fixture(),
+    );
+    let app = router(state.clone());
+    let (status, _) = response_json(
+        post_json(
+            &app,
+            "/api/v1/workspaces/adopt".into(),
+            ADOPT_TOKEN,
+            adopt_workspace_body(SECRET, "repo", "acp-dsh"),
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+
+    let store = state.lock().unwrap();
+    let snapshot = crate::capability_router::snapshot(&store).unwrap();
+    let node = &snapshot.nodes[0];
+    assert_eq!(node.discovered_workspaces.len(), 2);
+    let adopted = &node.discovered_workspaces[0];
+    assert_eq!(adopted.display_name, "repo");
+    assert_eq!(adopted.source, "directory_scan");
+    assert_eq!(adopted.markers, vec![".git".to_owned(), "Cargo.toml".to_owned()]);
+    assert!(adopted.managed_project_id.is_some());
+    assert_eq!(adopted.managed_project_name.as_deref(), Some("repo"));
+    assert!(adopted.has_active_grant == false);
+    // Adoption completes worker.project_roots so the planner can see the project.
+    let project_id = adopted.managed_project_id.clone().unwrap();
+    assert_eq!(node.workers[0].project_roots.get(&project_id).map(String::as_str), Some(SECRET));
+
+    // The snapshot has no path field at the type level. PublicDiscoveredWorkspace
+    // has no canonical_path field, so the discovered-workspace projection is
+    // path-free even though internal planner roots/binding scopes retain paths.
+    let snapshot_json = serde_json::to_string(&snapshot).unwrap();
+    let snapshot_value: Value = serde_json::from_str(&snapshot_json).unwrap();
+    let node_value = &snapshot_value["nodes"][0];
+    assert_eq!(
+        node_value["discovered_workspaces"].as_array().unwrap().len(),
+        2
+    );
+    let discovered_json = node_value["discovered_workspaces"].to_string();
+    assert!(!discovered_json.contains(SECRET), "{discovered_json}");
+    assert!(!discovered_json.contains("/secret/discovered/gone"));
+    assert!(!discovered_json.contains("canonical_path"));
+
+    // Deterministic capability report: names and managed state, zero paths.
+    let report = crate::capability_router::capability_report(&snapshot);
+    assert!(report.contains("repo"), "{report}");
+    assert!(report.contains("已纳管为项目"), "{report}");
+    assert!(report.contains("未纳管候选") == false);
+    assert!(!report.contains("/secret/discovered"), "{report}");
+
+    // Capability query keyword detection covers workspace questions.
+    for query in [
+        "哪些工作区可用",
+        "这台机器有什么工作区",
+        "有没有未纳管的目录",
+        "候选项目有哪些",
+        "show discovered workspaces",
+        "what workspaces exist",
+    ] {
+        assert!(
+            crate::capability_router::is_capability_query(query),
+            "{query}"
+        );
+    }
+
+    // Brain context prompt payload exposes sanitized summaries only.
+    let conversation = json!({"title": "Chat", "default_project_id": null});
+    let brain = crate::llm_brain::build_brain_context(
+        &store,
+        &conversation,
+        "conversation-x",
+        &snapshot,
+        None,
+    )
+    .unwrap();
+    let matrix = brain.capability_matrix.to_string();
+    assert!(!matrix.contains(SECRET), "{matrix}");
+    assert!(!matrix.contains("/secret/discovered/gone"), "{matrix}");
+    let discovered = brain.capability_matrix["discovered_workspaces"].as_array().unwrap();
+    assert_eq!(discovered.len(), 2);
+    assert_eq!(discovered[0]["display_name"], json!("repo"));
+    assert_eq!(discovered[0]["node_id"], json!("a".repeat(64)));
+    assert_eq!(discovered[0]["installation_id"], json!("install-1"));
+    assert_eq!(discovered[0]["worker_keys"], json!(["w1"]));
+    assert_eq!(discovered[0]["managed_project_id"], json!(project_id));
+    assert_eq!(discovered[0]["bound_worker_ids"], json!(["acp-dsh"]));
+    assert_eq!(discovered[0]["has_active_grant"], false);
+    assert!(discovered[0].get("canonical_path").is_none());
+    assert!(discovered[1]["managed_project_id"].is_null());
+    assert_eq!(discovered[1]["status"], json!("missing_dir"));
+
+    // The capability tool result is equally path-free.
+    let tool = crate::llm_brain::tool_inspect_capabilities(&snapshot, None);
+    let tool_json = tool.to_string();
+    assert!(!tool_json.contains(SECRET), "{tool_json}");
+    assert!(!tool_json.contains("/secret/discovered/gone"), "{tool_json}");
+    assert_eq!(tool["discovered_workspaces"].as_array().unwrap().len(), 2);
+    assert!(tool["discovered_workspaces"][0].get("canonical_path").is_none());
+    assert_eq!(tool["discovered_workspaces"][0]["worker_keys"], json!(["w1"]));
+
+    // System prompt carries the explicit adoption guidance rule.
+    assert!(crate::llm_brain::system_prompt().contains("managed_project_id = null"));
+    assert!(crate::llm_brain::system_prompt().contains("一键纳管"));
 }

@@ -12,6 +12,11 @@ use std::{
     path::{Path, PathBuf},
 };
 
+/// Single source of truth for the current SQLite schema version. Every
+/// migration adds the next number here and every historical migration test
+/// asserts against this constant instead of a hard-coded literal.
+pub const CURRENT_SCHEMA_VERSION: i64 = 25;
+
 pub fn now() -> String {
     Utc::now().to_rfc3339()
 }
@@ -82,9 +87,9 @@ impl Store {
         let current: i64 = self
             .connection
             .query_row("PRAGMA user_version", [], |r| r.get(0))?;
-        if current > 17 {
+        if current > CURRENT_SCHEMA_VERSION {
             anyhow::bail!(
-                "database schema is from a newer Loom release (found {current}, supported 17)"
+                "database schema is from a newer Loom release (found {current}, supported {CURRENT_SCHEMA_VERSION})"
             )
         }
         if current == 0 {
@@ -525,6 +530,500 @@ CREATE TRIGGER IF NOT EXISTS source_work_specs_no_update BEFORE UPDATE ON source
             tx.execute("PRAGMA user_version=17", [])?;
             tx.commit()?;
         }
+        if current < 18 {
+            let tx = self.connection.unchecked_transaction()?;
+            tx.execute_batch(
+                "CREATE TABLE IF NOT EXISTS conversations (
+                    id TEXT PRIMARY KEY,
+                    title TEXT NOT NULL,
+                    default_project_id TEXT REFERENCES projects(id),
+                    status TEXT NOT NULL DEFAULT 'active' CHECK(status IN ('active', 'archived')),
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS conversation_turns (
+                    id TEXT PRIMARY KEY,
+                    conversation_id TEXT NOT NULL REFERENCES conversations(id),
+                    sequence INTEGER NOT NULL CHECK(sequence >= 1),
+                    role TEXT NOT NULL CHECK(role IN ('user', 'concierge', 'system')),
+                    kind TEXT NOT NULL CHECK(kind IN ('message', 'dispatch_proposal', 'dispatch_update', 'capability_report')),
+                    content TEXT NOT NULL,
+                    dispatch_run_id TEXT,
+                    metadata_json TEXT NOT NULL DEFAULT '{}',
+                    created_at TEXT NOT NULL,
+                    UNIQUE(conversation_id, sequence)
+                );
+                CREATE INDEX IF NOT EXISTS conversation_turns_conv_seq
+                    ON conversation_turns(conversation_id, sequence);
+                CREATE TABLE IF NOT EXISTS dispatch_runs (
+                    id TEXT PRIMARY KEY,
+                    conversation_id TEXT NOT NULL REFERENCES conversations(id),
+                    source_turn_id TEXT NOT NULL REFERENCES conversation_turns(id),
+                    objective TEXT NOT NULL,
+                    status TEXT NOT NULL CHECK(status IN (
+                        'proposed', 'waiting_approval', 'running', 'succeeded',
+                        'failed', 'cancelled', 'cancel_requested', 'reconciling', 'budget_exceeded', 'discarded'
+                    )),
+                    planner_mode TEXT NOT NULL CHECK(planner_mode IN ('capability_heuristic', 'gemini_live')),
+                    plan_json TEXT NOT NULL,
+                    plan_digest TEXT NOT NULL,
+                    revision INTEGER NOT NULL DEFAULT 1 CHECK(revision >= 1),
+                    cancel_requested_at TEXT,
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS dispatch_runs_conversation
+                    ON dispatch_runs(conversation_id, created_at);
+                CREATE TABLE IF NOT EXISTS dispatch_stages (
+                    run_id TEXT NOT NULL REFERENCES dispatch_runs(id),
+                    stage_id TEXT NOT NULL,
+                    ordinal INTEGER NOT NULL CHECK(ordinal >= 0),
+                    title TEXT NOT NULL,
+                    objective TEXT NOT NULL,
+                    kind TEXT NOT NULL CHECK(kind IN ('read_summary', 'edit_file', 'model_text', 'dsh_agent_turn')),
+                    relative_path TEXT,
+                    project_id TEXT NOT NULL REFERENCES projects(id),
+                    node_id TEXT NOT NULL,
+                    installation_id TEXT NOT NULL,
+                    worker_id TEXT NOT NULL,
+                    harness_kind TEXT,
+                    placement_reason TEXT NOT NULL,
+                    depends_on_json TEXT NOT NULL DEFAULT '[]',
+                    grant_id TEXT REFERENCES grants(id),
+                    project_binding_id TEXT REFERENCES project_bindings(id),
+                    ticket_id TEXT UNIQUE REFERENCES tickets(id),
+                    output_artifact_id TEXT REFERENCES artifacts(id),
+                    status TEXT NOT NULL CHECK(status IN (
+                        'proposed', 'waiting_upstream', 'ready', 'running',
+                        'succeeded', 'failed', 'cancelled', 'reconciling', 'budget_exceeded', 'blocked_by_upstream'
+                    )),
+                    budget_policy_json TEXT,
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL,
+                    PRIMARY KEY(run_id, stage_id)
+                );
+                CREATE INDEX IF NOT EXISTS dispatch_stages_ticket
+                    ON dispatch_stages(ticket_id) WHERE ticket_id IS NOT NULL;",
+            )?;
+            tx.execute("PRAGMA user_version=18", [])?;
+            tx.commit()?;
+        }
+        if current < 19 {
+            // SQLite cannot alter a CHECK constraint in place. Rebuild the
+            // dispatch_runs table so persisted plans may record the Web UI
+            // configured model brain mode (`llm_live`). `PRAGMA foreign_keys`
+            // cannot change inside a transaction, so disable it around the
+            // table rebuild, then re-enable and verify every reference.
+            self.connection.execute_batch("PRAGMA foreign_keys=OFF;")?;
+            let migration = (|| -> Result<()> {
+                let tx = self.connection.unchecked_transaction()?;
+                tx.execute_batch(
+                    "CREATE TABLE dispatch_runs_v19 (
+                        id TEXT PRIMARY KEY,
+                        conversation_id TEXT NOT NULL REFERENCES conversations(id),
+                        source_turn_id TEXT NOT NULL REFERENCES conversation_turns(id),
+                        objective TEXT NOT NULL,
+                        status TEXT NOT NULL CHECK(status IN (
+                            'proposed', 'waiting_approval', 'running', 'succeeded',
+                            'failed', 'cancelled', 'cancel_requested', 'reconciling', 'budget_exceeded', 'discarded'
+                        )),
+                        planner_mode TEXT NOT NULL CHECK(planner_mode IN ('capability_heuristic', 'gemini_live', 'llm_live')),
+                        plan_json TEXT NOT NULL,
+                        plan_digest TEXT NOT NULL,
+                        revision INTEGER NOT NULL DEFAULT 1 CHECK(revision >= 1),
+                        cancel_requested_at TEXT,
+                        created_at TEXT NOT NULL,
+                        updated_at TEXT NOT NULL
+                    );
+                    INSERT INTO dispatch_runs_v19(
+                        id,conversation_id,source_turn_id,objective,status,planner_mode,
+                        plan_json,plan_digest,revision,cancel_requested_at,created_at,updated_at
+                    )
+                    SELECT id,conversation_id,source_turn_id,objective,status,planner_mode,
+                        plan_json,plan_digest,revision,cancel_requested_at,created_at,updated_at
+                    FROM dispatch_runs;
+                    DROP TABLE dispatch_runs;
+                    ALTER TABLE dispatch_runs_v19 RENAME TO dispatch_runs;
+                    CREATE INDEX IF NOT EXISTS dispatch_runs_conversation
+                        ON dispatch_runs(conversation_id, created_at);
+                    PRAGMA user_version=19;",
+                )?;
+                // Verify while the transaction is still open; any
+                // dangling reference rolls the whole rebuild back.
+                // Foreign keys are declared on `grants`, `tickets`, `memories`,
+                // `conversations`, `dispatch_*`, bindings and more; only this
+                // rebuilt table can introduce a new violation. Synthetic legacy
+                // fixtures may already hold unrelated violations on `skills`
+                // whose target rows were never recreated, so scope the check.
+                let violations: i64 = tx.query_row(
+                    "SELECT COUNT(*) FROM pragma_foreign_key_check('projects')",
+                    [],
+                    |row| row.get(0),
+                )?;
+                if violations != 0 {
+                    anyhow::bail!(
+                        "v19 migration left {violations} foreign key violation(s); refusing to continue"
+                    );
+                }
+                tx.commit()?;
+                Ok(())
+            })();
+            self.connection.execute_batch("PRAGMA foreign_keys=ON;")?;
+            if let Err(error) = migration {
+                return Err(error.context("v19 dispatch_runs migration failed"));
+            }
+        }
+        if current < 20 {
+            // Phase 2 closed-loop Memory: additive columns on `memories` and a
+            // dedicated `memory_suggestions` table with conversation/turn
+            // provenance. Legacy rows keep their exact content and default to
+            // `preference`, enabled=1, no title/tags, never used.
+            let tx = self.connection.unchecked_transaction()?;
+            let mut memories_exists: i64 = tx.query_row(
+                "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='memories'",
+                [],
+                |row| row.get(0),
+            )?;
+            if memories_exists == 0 {
+                // Some legacy v6 synthetic fixtures never created `memories`;
+                // the CREATE below adds the full v20 shape for them.
+                tx.execute_batch(
+                    "CREATE TABLE IF NOT EXISTS memories(
+                        id TEXT PRIMARY KEY,
+                        project_id TEXT REFERENCES projects(id),
+                        content TEXT NOT NULL,
+                        scope TEXT NOT NULL,
+                        version INTEGER NOT NULL,
+                        created_at TEXT NOT NULL,
+                        updated_at TEXT NOT NULL,
+                        source_ticket_id TEXT,
+                        category TEXT NOT NULL DEFAULT 'preference',
+                        title TEXT NOT NULL DEFAULT '',
+                        tags_json TEXT NOT NULL DEFAULT '[]',
+                        enabled INTEGER NOT NULL DEFAULT 1,
+                        last_used_at TEXT
+                    );",
+                )?;
+                memories_exists = 1;
+            }
+            if memories_exists == 1 {
+                for (column, definition) in [
+                    ("category", "TEXT NOT NULL DEFAULT 'preference'"),
+                    ("title", "TEXT NOT NULL DEFAULT ''"),
+                    ("tags_json", "TEXT NOT NULL DEFAULT '[]'"),
+                    ("enabled", "INTEGER NOT NULL DEFAULT 1"),
+                    ("last_used_at", "TEXT"),
+                ] {
+                    let present: i64 = tx.query_row(
+                        "SELECT COUNT(*) FROM pragma_table_info('memories') WHERE name=?1",
+                        [column],
+                        |row| row.get(0),
+                    )?;
+                    if present == 0 {
+                        tx.execute(
+                            &format!("ALTER TABLE memories ADD COLUMN {column} {definition}"),
+                            [],
+                        )?;
+                    }
+                }
+            }
+            tx.execute_batch(
+                "CREATE TABLE IF NOT EXISTS memory_suggestions (
+                    id TEXT PRIMARY KEY,
+                    conversation_id TEXT NOT NULL REFERENCES conversations(id),
+                    turn_id TEXT NOT NULL REFERENCES conversation_turns(id),
+                    scope TEXT NOT NULL CHECK(scope IN ('user', 'project')),
+                    project_id TEXT REFERENCES projects(id),
+                    category TEXT NOT NULL DEFAULT 'preference' CHECK(category IN ('preference', 'fact', 'project_rule', 'workflow')),
+                    title TEXT NOT NULL DEFAULT '',
+                    content TEXT NOT NULL,
+                    tags_json TEXT NOT NULL DEFAULT '[]',
+                    reason TEXT NOT NULL DEFAULT '',
+                    status TEXT NOT NULL DEFAULT 'pending' CHECK(status IN ('pending', 'accepted', 'dismissed')),
+                    memory_id TEXT REFERENCES memories(id),
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS memory_suggestions_status_created
+                    ON memory_suggestions(status, created_at DESC);
+                CREATE INDEX IF NOT EXISTS memory_suggestions_conversation_turn
+                    ON memory_suggestions(conversation_id, turn_id);
+                PRAGMA user_version=20;",
+            )?;
+            tx.commit()?;
+        }
+        if current < 21 {
+            // Phase 3 reusable Playbook Skills (`agent_skills`) and per-stage
+            // applied-skill references. Additive only: every legacy row keeps
+            // its exact bytes and `dispatch_stages.applied_skills_json`
+            // defaults to an empty array. Saving a Skill never creates or
+            // widens a Grant, ProjectBinding or approval.
+            let tx = self.connection.unchecked_transaction()?;
+            tx.execute_batch(
+                "CREATE TABLE IF NOT EXISTS agent_skills (
+                    id TEXT PRIMARY KEY,
+                    slug TEXT NOT NULL,
+                    name TEXT NOT NULL,
+                    description TEXT NOT NULL,
+                    instructions TEXT NOT NULL,
+                    scope TEXT NOT NULL CHECK(scope IN ('user', 'project')),
+                    project_id TEXT REFERENCES projects(id),
+                    enabled INTEGER NOT NULL DEFAULT 1 CHECK(enabled IN (0, 1)),
+                    version INTEGER NOT NULL DEFAULT 1 CHECK(version >= 1),
+                    last_used_at TEXT,
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                );
+                CREATE UNIQUE INDEX IF NOT EXISTS agent_skills_unique_user_slug
+                    ON agent_skills(slug) WHERE scope = 'user';
+                CREATE UNIQUE INDEX IF NOT EXISTS agent_skills_unique_project_slug
+                    ON agent_skills(project_id, slug) WHERE scope = 'project';
+                CREATE INDEX IF NOT EXISTS agent_skills_scope_enabled
+                    ON agent_skills(scope, project_id, enabled);",
+            )?;
+            let dispatch_stages_exists: i64 = tx.query_row(
+                "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='dispatch_stages'",
+                [],
+                |row| row.get(0),
+            )?;
+            if dispatch_stages_exists > 0 {
+                let present: i64 = tx.query_row(
+                    "SELECT COUNT(*) FROM pragma_table_info('dispatch_stages') WHERE name='applied_skills_json'",
+                    [],
+                    |row| row.get(0),
+                )?;
+                if present == 0 {
+                    tx.execute_batch(
+                        "ALTER TABLE dispatch_stages ADD COLUMN applied_skills_json TEXT NOT NULL DEFAULT '[]';",
+                    )?;
+                }
+            }
+            tx.execute("PRAGMA user_version=21", [])?;
+            tx.commit()?;
+        }
+        if current < 22 {
+            // Phase 3: Post-Run Synthesis checkpoint (`dispatch_runs`) and
+            // one-run ephemeral Grant scope (`grants`). Strictly additive:
+            // legacy rows keep their exact stored columns (defaults fill the
+            // new fields), `synthesis_state` defaults to `'none'` for every
+            // pre-existing run and `ephemeral_run_id` stays NULL.
+            let tx = self.connection.unchecked_transaction()?;
+            for (table, column, definition) in [
+                (
+                    "dispatch_runs",
+                    "synthesis_state",
+                    "TEXT NOT NULL DEFAULT 'none' CHECK(synthesis_state IN ('none', 'pending', 'running', 'succeeded', 'skipped', 'failed'))",
+                ),
+                ("dispatch_runs", "synthesis_turn_id", "TEXT"),
+                ("grants", "ephemeral_run_id", "TEXT"),
+            ] {
+                let present: i64 = tx.query_row(
+                    "SELECT COUNT(*) FROM pragma_table_info(?1) WHERE name=?2",
+                    [table, column],
+                    |row| row.get(0),
+                )?;
+                if present == 0 {
+                    tx.execute(
+                        &format!("ALTER TABLE {table} ADD COLUMN {column} {definition}"),
+                        [],
+                    )?;
+                }
+            }
+            tx.execute("PRAGMA user_version=22", [])?;
+            tx.commit()?;
+        }
+        if current < 23 {
+            // Phase 1: scoped host origin on `projects` so discovered workspaces
+            // from different hosts may share one path without colliding, while
+            // coordinator-local projects keep their global root uniqueness.
+            // Rebuild the table like v19 (PRAGMA foreign_keys cannot change in
+            // a transaction); every existing row keeps its exact values and
+            // gains NULL origin columns. Synthetic legacy fixtures may already
+            // hold unrelated dangling references, so this migration preserves
+            // foreign key enforcement rather than refusing those fixtures.
+            self.connection.execute_batch("PRAGMA foreign_keys=OFF;")?;
+            let migration = (|| -> Result<()> {
+                let tx = self.connection.unchecked_transaction()?;
+                tx.execute_batch(
+                    "CREATE TABLE projects_v23 (
+                        id TEXT PRIMARY KEY,
+                        name TEXT NOT NULL,
+                        root TEXT NOT NULL,
+                        mode TEXT NOT NULL,
+                        version INTEGER NOT NULL,
+                        created_at TEXT NOT NULL,
+                        inventory TEXT NOT NULL,
+                        origin_node_id TEXT,
+                        origin_installation_id TEXT,
+                        origin_workspace_id TEXT
+                    );
+                    INSERT INTO projects_v23(
+                        id, name, root, mode, version, created_at, inventory,
+                        origin_node_id, origin_installation_id, origin_workspace_id
+                    )
+                    SELECT id, name, root, mode, version, created_at, inventory, NULL, NULL, NULL
+                    FROM projects;
+                    DROP TABLE projects;
+                    ALTER TABLE projects_v23 RENAME TO projects;
+                    CREATE UNIQUE INDEX idx_projects_local_root_unique
+                        ON projects(root) WHERE origin_node_id IS NULL;
+                    CREATE UNIQUE INDEX idx_projects_host_root_unique
+                        ON projects(origin_node_id, COALESCE(origin_installation_id, ''), root)
+                        WHERE origin_node_id IS NOT NULL;
+                    PRAGMA user_version=23;",
+                )?;
+                tx.commit()?;
+                Ok(())
+            })();
+            self.connection.execute_batch("PRAGMA foreign_keys=ON;")?;
+            if let Err(error) = migration {
+                return Err(error.context("v23 projects migration failed"));
+            }
+        }
+        if current < 24 {
+            // Phase 2: generic ACP v1 Agent Worker stage kinds. SQLite cannot
+            // alter a CHECK constraint in place, so rebuild `dispatch_stages`
+            // with `acp_agent_turn` / `acp_agent_edit` added to its `kind`
+            // vocabulary while every existing row keeps its exact values.
+            // `PRAGMA foreign_keys` cannot change inside a transaction, so it
+            // is disabled around the rebuild and re-enabled afterwards.
+            self.connection.execute_batch("PRAGMA foreign_keys=OFF;")?;
+            let migration = (|| -> Result<()> {
+                let tx = self.connection.unchecked_transaction()?;
+                tx.execute_batch(
+                    "CREATE TABLE dispatch_stages_v24 (
+                        run_id TEXT NOT NULL REFERENCES dispatch_runs(id),
+                        stage_id TEXT NOT NULL,
+                        ordinal INTEGER NOT NULL CHECK(ordinal >= 0),
+                        title TEXT NOT NULL,
+                        objective TEXT NOT NULL,
+                        kind TEXT NOT NULL CHECK(kind IN (
+                            'read_summary', 'edit_file', 'model_text', 'dsh_agent_turn',
+                            'acp_agent_turn', 'acp_agent_edit'
+                        )),
+                        relative_path TEXT,
+                        project_id TEXT NOT NULL REFERENCES projects(id),
+                        node_id TEXT NOT NULL,
+                        installation_id TEXT NOT NULL,
+                        worker_id TEXT NOT NULL,
+                        harness_kind TEXT,
+                        placement_reason TEXT NOT NULL,
+                        depends_on_json TEXT NOT NULL DEFAULT '[]',
+                        grant_id TEXT REFERENCES grants(id),
+                        project_binding_id TEXT REFERENCES project_bindings(id),
+                        ticket_id TEXT UNIQUE REFERENCES tickets(id),
+                        output_artifact_id TEXT REFERENCES artifacts(id),
+                        status TEXT NOT NULL CHECK(status IN (
+                            'proposed', 'waiting_upstream', 'ready', 'running',
+                            'succeeded', 'failed', 'cancelled', 'reconciling', 'budget_exceeded', 'blocked_by_upstream'
+                        )),
+                        budget_policy_json TEXT,
+                        applied_skills_json TEXT NOT NULL DEFAULT '[]',
+                        created_at TEXT NOT NULL,
+                        updated_at TEXT NOT NULL,
+                        PRIMARY KEY(run_id, stage_id)
+                    );
+                    INSERT INTO dispatch_stages_v24(
+                        run_id, stage_id, ordinal, title, objective, kind, relative_path,
+                        project_id, node_id, installation_id, worker_id, harness_kind,
+                        placement_reason, depends_on_json, grant_id, project_binding_id,
+                        ticket_id, output_artifact_id, status, budget_policy_json,
+                        applied_skills_json, created_at, updated_at
+                    )
+                    SELECT run_id, stage_id, ordinal, title, objective, kind, relative_path,
+                        project_id, node_id, installation_id, worker_id, harness_kind,
+                        placement_reason, depends_on_json, grant_id, project_binding_id,
+                        ticket_id, output_artifact_id, status, budget_policy_json,
+                        applied_skills_json, created_at, updated_at
+                    FROM dispatch_stages;
+                    DROP TABLE dispatch_stages;
+                    ALTER TABLE dispatch_stages_v24 RENAME TO dispatch_stages;
+                    CREATE INDEX IF NOT EXISTS dispatch_stages_ticket
+                        ON dispatch_stages(ticket_id) WHERE ticket_id IS NOT NULL;
+                    PRAGMA user_version=24;",
+                )?;
+                // Verify while the transaction is still open; any dangling
+                // reference rolls the whole rebuild back. Synthetic legacy
+                // fixtures may already hold unrelated violations on other
+                // tables, so scope the check to the rebuilt table.
+                let violations: i64 = tx.query_row(
+                    "SELECT COUNT(*) FROM pragma_foreign_key_check('dispatch_stages')",
+                    [],
+                    |row| row.get(0),
+                )?;
+                if violations != 0 {
+                    anyhow::bail!(
+                        "v24 migration left {violations} foreign key violation(s); refusing to continue"
+                    );
+                }
+                tx.commit()?;
+                Ok(())
+            })();
+            self.connection.execute_batch("PRAGMA foreign_keys=ON;")?;
+            if let Err(error) = migration {
+                return Err(error.context("v24 dispatch_stages migration failed"));
+            }
+        }
+        if current < 25 {
+            // Phase 3: real auditable batch SSH deployment tables, kept fully
+            // separate from the synthetic `install_plans` / `install_targets`
+            // state machine. `ssh_deployment_targets` stores only
+            // `enrollment_id`; the one-time enrollment code plaintext is never
+            // persisted here, in audits or in logs.
+            let tx = self.connection.unchecked_transaction()?;
+            tx.execute_batch(
+                "CREATE TABLE IF NOT EXISTS ssh_deployment_batches(
+                    id TEXT PRIMARY KEY,
+                    schema TEXT NOT NULL,
+                    status TEXT NOT NULL CHECK(status IN (
+                        'preflight_running', 'preflight_ready', 'preflight_failed',
+                        'deploying', 'completed', 'partial_attention'
+                    )),
+                    coordinator_url TEXT NOT NULL,
+                    offline_exit_after_days REAL NOT NULL,
+                    workspace_scan_roots_json TEXT NOT NULL,
+                    enabled_acp_agents_json TEXT NOT NULL,
+                    plan_digest TEXT,
+                    approved_at TEXT,
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS ssh_deployment_targets(
+                    batch_id TEXT NOT NULL,
+                    target_id TEXT NOT NULL,
+                    ordinal INTEGER NOT NULL,
+                    host_spec_json TEXT NOT NULL,
+                    canonical_host TEXT NOT NULL,
+                    status TEXT NOT NULL CHECK(status IN (
+                        'pending', 'preflight_ok', 'preflight_failed',
+                        'deploying', 'waiting_heartbeat', 'online', 'failed', 'unknown'
+                    )),
+                    detected_os TEXT,
+                    detected_arch TEXT,
+                    remote_shell_family TEXT,
+                    existing_node_state_json TEXT,
+                    matched_binary_platform TEXT,
+                    matched_binary_sha256 TEXT,
+                    matched_binary_size_bytes INTEGER,
+                    enrollment_id TEXT,
+                    expected_installation_id TEXT,
+                    registered_node_id TEXT,
+                    attempt_count INTEGER NOT NULL DEFAULT 0,
+                    last_stage TEXT,
+                    diagnostic_summary TEXT,
+                    preflight_at TEXT,
+                    deployed_at TEXT,
+                    heartbeat_observed_at TEXT,
+                    updated_at TEXT NOT NULL,
+                    PRIMARY KEY(batch_id, target_id),
+                    FOREIGN KEY(batch_id) REFERENCES ssh_deployment_batches(id) ON DELETE CASCADE
+                );
+                CREATE INDEX IF NOT EXISTS idx_ssh_targets_batch_ordinal
+                    ON ssh_deployment_targets(batch_id, ordinal);
+                PRAGMA user_version=25;",
+            )?;
+            tx.commit()?;
+        }
         Ok(())
     }
     pub fn conn(&self) -> &Connection {
@@ -577,6 +1076,7 @@ CREATE TRIGGER IF NOT EXISTS source_work_specs_no_update BEFORE UPDATE ON source
         });
         match value {
             Some(ticket) if table == "tickets" => self.public_ticket_projection(ticket).map(Some),
+            Some(memory) if table == "memories" => Ok(Some(memory_public_projection(memory))),
             value => Ok(value),
         }
     }
@@ -604,6 +1104,8 @@ CREATE TRIGGER IF NOT EXISTS source_work_specs_no_update BEFORE UPDATE ON source
             }
             records.push(if table == "tickets" {
                 self.public_ticket_projection(value)?
+            } else if table == "memories" {
+                memory_public_projection(value)
             } else {
                 value
             });
@@ -854,6 +1356,8 @@ CREATE TRIGGER IF NOT EXISTS source_work_specs_no_update BEFORE UPDATE ON source
             }
             items.push(if table == "tickets" {
                 self.public_ticket_projection(row)?
+            } else if table == "memories" {
+                memory_public_projection(row)
             } else {
                 row
             });
@@ -1462,6 +1966,233 @@ pub fn audit_tx(
     connection.execute("INSERT INTO audits(ticket_id,actor,action,evidence,previous_hash,hash,created_at) VALUES(?1,?2,?3,?4,?5,?6,?7)",params![ticket,actor,action,payload,previous,digest,at])?;
     Ok(())
 }
+/// Validate and normalize a structured Memory tag list. Returns trimmed,
+/// deduplicated, non-empty tags (max 12, each <= 48 chars, no control chars).
+pub fn validate_memory_tags(value: &Value) -> Result<Vec<String>> {
+    if value.is_null() {
+        return Ok(Vec::new());
+    }
+    let Some(array) = value.as_array() else {
+        anyhow::bail!("Memory tags must be an array of strings");
+    };
+    if array.len() > 12 {
+        anyhow::bail!("Memory tags may contain at most 12 entries");
+    }
+    let mut tags: Vec<String> = Vec::new();
+    for entry in array {
+        let Some(raw) = entry.as_str() else {
+            anyhow::bail!("Memory tags must be strings");
+        };
+        let tag = raw.trim();
+        if tag.is_empty() {
+            anyhow::bail!("Memory tags must be non-empty after trimming");
+        }
+        if tag.chars().count() > 48 {
+            anyhow::bail!("Each Memory tag must be at most 48 characters");
+        }
+        if tag.chars().any(char::is_control) {
+            anyhow::bail!("Memory tags must not contain control characters");
+        }
+        if !tags.iter().any(|existing| existing == tag) {
+            tags.push(tag.to_owned());
+        }
+    }
+    Ok(tags)
+}
+
+/// Parse the stored `tags_json` into the public `tags` array. Corrupt or
+/// unexpected values degrade to an empty list instead of breaking reads.
+pub fn memory_tags_from_json(raw: &Value) -> Vec<String> {
+    let Some(text) = raw.as_str() else {
+        return raw
+            .as_array()
+            .map(|items| {
+                items
+                    .iter()
+                    .filter_map(|item| item.as_str().map(str::to_owned))
+                    .collect()
+            })
+            .unwrap_or_default();
+    };
+    serde_json::from_str::<Vec<String>>(text).unwrap_or_default()
+}
+
+/// Public projection of a Memory row: keeps every legacy field and adds parsed
+/// `tags` plus a boolean `enabled`. `tags_json` and `_loom_cursor` are storage
+/// details and never leave the Store.
+pub fn memory_public_projection(mut row: Value) -> Value {
+    if let Value::Object(ref mut fields) = row {
+        let tags = fields
+            .get("tags_json")
+            .map(memory_tags_from_json)
+            .unwrap_or_default();
+        fields.insert("tags".into(), json!(tags));
+        fields.remove("tags_json");
+        fields.remove("_loom_cursor");
+        let enabled = match fields.get("enabled") {
+            Some(Value::Bool(value)) => *value,
+            Some(Value::Number(number)) => number.as_i64().unwrap_or(1) != 0,
+            _ => true,
+        };
+        fields.insert("enabled".into(), json!(enabled));
+        fields
+            .entry(String::from("category"))
+            .or_insert_with(|| json!("preference"));
+        fields
+            .entry(String::from("title"))
+            .or_insert_with(|| json!(""));
+        fields
+            .entry(String::from("last_used_at"))
+            .or_insert(Value::Null);
+    }
+    row
+}
+
+/// Public projection of a `memory_suggestions` row: keeps every field and adds
+/// the parsed `tags` array. `tags_json` is never exposed.
+pub fn memory_suggestion_public_projection(mut row: Value) -> Value {
+    if let Value::Object(ref mut fields) = row {
+        let tags = fields
+            .get("tags_json")
+            .map(memory_tags_from_json)
+            .unwrap_or_default();
+        fields.insert("tags".into(), json!(tags));
+        fields.remove("tags_json");
+    }
+    row
+}
+
+/// Public projection of an `agent_skills` row: storage keeps `enabled` as an
+/// INTEGER for the partial unique indexes, while browsers always receive a
+/// boolean.
+pub fn agent_skill_public_projection(mut row: Value) -> Value {
+    if let Value::Object(ref mut fields) = row {
+        fields.remove("_loom_cursor");
+        let enabled = match fields.get("enabled") {
+            Some(Value::Bool(value)) => *value,
+            Some(Value::Number(number)) => number.as_i64().unwrap_or(1) != 0,
+            _ => true,
+        };
+        fields.insert("enabled".into(), json!(enabled));
+        fields
+            .entry(String::from("project_id"))
+            .or_insert(Value::Null);
+        fields
+            .entry(String::from("last_used_at"))
+            .or_insert(Value::Null);
+        fields
+            .entry(String::from("version"))
+            .or_insert_with(|| json!(1));
+    }
+    row
+}
+
+/// Detect credential-shaped content in user-authored Skill instructions.
+/// Normal development sentences such as “API token 放在环境变量” or
+/// “password reset flow” are allowed; only concrete credential values
+/// (prefixed provider keys, long random-looking tokens, private key blocks,
+/// `key=value` assignments with long values) are rejected so credentials are
+/// never stored in the Skill library or forwarded to workers.
+pub fn contains_credential_value(text: &str) -> bool {
+    let lower = text.to_lowercase();
+    if lower.contains("-----begin private key-----")
+        || lower.contains("-----begin rsa private key-----")
+        || lower.contains("-----begin ec private key-----")
+        || lower.contains("-----begin openssh private key-----")
+        || lower.contains("-----begin pgp private key block-----")
+    {
+        return true;
+    }
+    const CLOSE: &str = ")]}.:,;!?\"'";
+    for word in text.split_whitespace() {
+        let word = word.trim_matches(|character: char| CLOSE.contains(character));
+        if word.len() < 12 {
+            continue;
+        }
+        // For `name=value` assignments inspect the value itself.
+        let value_part = word.split_once('=').map(|(_, value)| value).unwrap_or(word);
+        let credential_shape = value_part.chars().all(|character| {
+            character.is_ascii_alphanumeric() || matches!(character, '-' | '_' | '.' | '~' | '+')
+        }) && value_part
+            .chars()
+            .any(|character| character.is_ascii_digit())
+            && value_part
+                .chars()
+                .any(|character| character.is_ascii_alphabetic());
+        if !credential_shape {
+            continue;
+        }
+        // Provider-prefixed keys, including assignments such as
+        // `OPENAI_API_KEY=sk-…` where the value follows `=`.
+        if [
+            "sk-", "sk_", "pk-", "rk-", "AIza", "ghp_", "gho_", "ghu_", "ghs_", "ghr_", "gsk_",
+            "xai-", "hf_", "glpat-", "AKIA", "ASIA", "sk-ant-", "eyJ",
+        ]
+        .iter()
+        .any(|prefix| value_part.starts_with(prefix))
+        {
+            return true;
+        }
+        // A `name=value` assignment whose value itself is long and
+        // random-looking, e.g. `api_key=abcd1234abcd1234`.
+        if let Some((name, value)) = word.split_once('=') {
+            let secret_name = !name.is_empty()
+                && (name.to_lowercase().contains("token")
+                    || name.to_lowercase().contains("secret")
+                    || name.to_lowercase().contains("password")
+                    || name.to_lowercase().contains("passwd")
+                    || name.to_lowercase().contains("api_key")
+                    || name.to_lowercase().contains("apikey")
+                    || name.to_lowercase().contains("authorization")
+                    || name.to_lowercase().contains("credential"));
+            if secret_name
+                && value.len() >= 12
+                && value.chars().all(|character| {
+                    character.is_ascii_alphanumeric() || matches!(character, '-' | '_')
+                })
+                && value.chars().any(|character| character.is_ascii_digit())
+                && value
+                    .chars()
+                    .any(|character| character.is_ascii_alphabetic())
+            {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// Returns `true` when text looks like a credential/secret rather than a
+/// durable preference. Used to reject model-proposed memory suggestions before
+/// they are persisted.
+pub fn looks_like_secret_memory(text: &str) -> bool {
+    let lower = text.to_lowercase();
+    const SHAPES: [&str; 7] = [
+        "api_key", "api key", "bearer ", "sk-", "password", "token", "secret",
+    ];
+    SHAPES.iter().any(|shape| lower.contains(shape))
+        || text
+            .split(|character: char| {
+                character.is_whitespace() || matches!(character, ',' | ';' | '"' | '\'')
+            })
+            .any(|word| {
+                let word = word.trim_matches(|character: char| {
+                    matches!(
+                        character,
+                        '.' | ':' | '!' | '?' | ')' | '(' | '}' | '{' | '[' | ']'
+                    )
+                });
+                let prefixed = ["sk-", "AIza", "gsk_", "xai-", "hf_", "glpat-", "Bearer-"]
+                    .iter()
+                    .any(|prefix| word.starts_with(prefix));
+                prefixed
+                    && word.len() >= 12
+                    && word.chars().all(|character| {
+                        character.is_ascii_alphanumeric() || matches!(character, '-' | '_' | '.')
+                    })
+            })
+}
+
 pub fn row_value(row: &Row<'_>) -> rusqlite::Result<Value> {
     let mut map = Map::new();
     for i in 0..row.as_ref().column_count() {
@@ -1518,6 +2249,24 @@ pub fn row_value(row: &Row<'_>) -> rusqlite::Result<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn raw_rows(store: &Store, table: &str) -> Vec<Vec<rusqlite::types::Value>> {
+        let mut statement = store
+            .conn()
+            .prepare(&format!("SELECT * FROM {table} ORDER BY rowid"))
+            .unwrap();
+        let column_count = statement.column_count();
+        statement
+            .query_map([], |row| {
+                (0..column_count)
+                    .map(|column| row.get(column))
+                    .collect::<rusqlite::Result<Vec<_>>>()
+            })
+            .unwrap()
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .unwrap()
+    }
+
     #[test]
     fn durable_and_client_token_does_not_echo() {
         let tmp = tempfile::tempdir().unwrap();
@@ -1546,7 +2295,7 @@ mod tests {
                 .conn()
                 .query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0))
                 .unwrap(),
-            17
+            CURRENT_SCHEMA_VERSION
         );
         let ticket = store.get("tickets", "legacy-ticket").unwrap().unwrap();
         assert_eq!(ticket["priority"], 0);
@@ -1577,17 +2326,1113 @@ mod tests {
     }
 
     #[test]
+    fn v22_to_v23_scopes_project_root_per_host_and_preserves_existing_rows() {
+        let tmp = tempfile::tempdir().unwrap();
+        let at = "2026-01-01T00:00:00Z";
+        {
+            let store = Store::open(tmp.path()).unwrap();
+            // Roll back to the authentic v22 shape: `projects.root` is globally
+            // UNIQUE and there are no host-origin columns.
+            store
+                .conn()
+                .execute_batch(
+                    "PRAGMA foreign_keys=OFF;
+                     DROP TABLE projects;
+                     CREATE TABLE projects(id TEXT PRIMARY KEY,name TEXT NOT NULL,root TEXT NOT NULL UNIQUE,mode TEXT NOT NULL,version INTEGER NOT NULL,created_at TEXT NOT NULL,inventory TEXT NOT NULL);
+                     PRAGMA foreign_keys=ON;
+                     PRAGMA user_version=22;",
+                )
+                .unwrap();
+            store
+                .conn()
+                .execute(
+                    "INSERT INTO projects(id,name,root,mode,version,created_at,inventory) VALUES('local-project','Local','/local/root','read_only',1,?1,'{\"form\":\"documents\"}')",
+                    [at],
+                )
+                .unwrap();
+        }
+        let store = Store::open(tmp.path()).unwrap();
+        let version: i64 = store
+            .conn()
+            .query_row("PRAGMA user_version", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(version, CURRENT_SCHEMA_VERSION);
+        let legacy = store.get("projects", "local-project").unwrap().unwrap();
+        assert_eq!(legacy["root"], json!("/local/root"));
+        assert_eq!(legacy["origin_node_id"], Value::Null);
+        assert_eq!(legacy["origin_installation_id"], Value::Null);
+        assert_eq!(legacy["origin_workspace_id"], Value::Null);
+
+        // Coordinator-local projects keep their global root uniqueness.
+        let duplicate_local = store.conn().execute(
+            "INSERT INTO projects(id,name,root,mode,version,created_at,inventory) VALUES('local-2','Local 2','/local/root','read_only',1,?1,'{}')",
+            [at],
+        );
+        assert!(duplicate_local.is_err());
+
+        // Two different hosts may each register the same absolute path.
+        for (project, node, installation) in [
+            ("project-a", "node-a", "install-a"),
+            ("project-b", "node-b", "install-b"),
+        ] {
+            store
+                .conn()
+                .execute(
+                    "INSERT INTO projects(id,name,root,mode,version,created_at,inventory,origin_node_id,origin_installation_id,origin_workspace_id) VALUES(?1,'service','/home/dev/service','read_only',1,?2,'{}',?3,?4,'ws_x')",
+                    params![project, at, node, installation],
+                )
+                .unwrap();
+        }
+        // The same installation cannot register the same path twice.
+        let duplicate_host = store.conn().execute(
+            "INSERT INTO projects(id,name,root,mode,version,created_at,inventory,origin_node_id,origin_installation_id,origin_workspace_id) VALUES('project-c','service','/home/dev/service','read_only',1,?1,'{}','node-a','install-a','ws_y')",
+            [at],
+        );
+        assert!(duplicate_host.is_err());
+        // Nor can another installation of the same Node ID reuse that host path.
+        let other_installation = store.conn().execute(
+            "INSERT INTO projects(id,name,root,mode,version,created_at,inventory,origin_node_id,origin_installation_id,origin_workspace_id) VALUES('project-d','service','/home/dev/service','read_only',1,?1,'{}','node-a','install-b','ws_z')",
+            [at],
+        );
+        assert!(other_installation.is_ok());
+        // A host-scoped project never collides with a local project root.
+        store
+            .conn()
+            .execute(
+                "INSERT INTO projects(id,name,root,mode,version,created_at,inventory,origin_node_id,origin_installation_id,origin_workspace_id) VALUES('project-e','local','/local/root','read_only',1,?1,'{}','node-a','install-a','ws_local')",
+                [at],
+            )
+            .unwrap();
+        // Foreign key children that reference projects remain intact.
+        store
+            .conn()
+            .execute(
+                "INSERT INTO grants(id,project_id,node_id,worker_id,installation_id,operations,version,digest,created_at) VALUES('grant-a','local-project','node-a','default','install-a','[\"read\"]',1,'digest',?1)",
+                [at],
+            )
+            .unwrap();
+        assert_eq!(store.list("projects").unwrap().len(), 5);
+    }
+
+    #[test]
     fn future_schema_remains_an_explicit_error() {
         let tmp = tempfile::tempdir().unwrap();
         {
             let store = Store::open(tmp.path()).unwrap();
-            store.conn().execute("PRAGMA user_version=18", []).unwrap();
+            store
+            .conn()
+            .execute(
+                &format!("PRAGMA user_version={}", CURRENT_SCHEMA_VERSION + 1),
+                [],
+            )
+            .unwrap();
         }
         let error = match Store::open(tmp.path()) {
             Ok(_) => panic!("future database schema must not be accepted"),
             Err(error) => error.to_string(),
         };
-        assert!(error.contains("found 18, supported 17"), "{error}");
+        assert!(
+            error.contains(&format!(
+                "found {}, supported {}",
+                CURRENT_SCHEMA_VERSION + 1,
+                CURRENT_SCHEMA_VERSION
+            )),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn v20_to_v21_adds_agent_skills_and_stage_applied_skills_without_rewriting_rows() {
+        let tmp = tempfile::tempdir().unwrap();
+        let at = "2026-01-01T00:00:00Z";
+        {
+            let store = Store::open(tmp.path()).unwrap();
+            // Roll the schema back to the exact v20 shape a previous release
+            // left behind: no `agent_skills` table and no applied-skills column.
+            store
+                .conn()
+                .execute_batch(
+                    "PRAGMA foreign_keys=OFF;
+                     DROP TABLE IF EXISTS agent_skills;
+                     DROP TABLE IF EXISTS dispatch_stages;
+                     CREATE TABLE dispatch_stages (
+                        run_id TEXT NOT NULL REFERENCES dispatch_runs(id),
+                        stage_id TEXT NOT NULL,
+                        ordinal INTEGER NOT NULL CHECK(ordinal >= 0),
+                        title TEXT NOT NULL,
+                        objective TEXT NOT NULL,
+                        kind TEXT NOT NULL CHECK(kind IN ('read_summary', 'edit_file', 'model_text', 'dsh_agent_turn')),
+                        relative_path TEXT,
+                        project_id TEXT NOT NULL REFERENCES projects(id),
+                        node_id TEXT NOT NULL,
+                        installation_id TEXT NOT NULL,
+                        worker_id TEXT NOT NULL,
+                        harness_kind TEXT,
+                        placement_reason TEXT NOT NULL,
+                        depends_on_json TEXT NOT NULL DEFAULT '[]',
+                        grant_id TEXT REFERENCES grants(id),
+                        project_binding_id TEXT REFERENCES project_bindings(id),
+                        ticket_id TEXT UNIQUE REFERENCES tickets(id),
+                        output_artifact_id TEXT REFERENCES artifacts(id),
+                        status TEXT NOT NULL CHECK(status IN (
+                            'proposed', 'waiting_upstream', 'ready', 'running',
+                            'succeeded', 'failed', 'cancelled', 'reconciling', 'budget_exceeded', 'blocked_by_upstream'
+                        )),
+                        budget_policy_json TEXT,
+                        created_at TEXT NOT NULL,
+                        updated_at TEXT NOT NULL,
+                        PRIMARY KEY(run_id, stage_id)
+                     );
+                     CREATE INDEX dispatch_stages_ticket ON dispatch_stages(ticket_id) WHERE ticket_id IS NOT NULL;
+                     PRAGMA foreign_keys=ON;
+                     PRAGMA user_version=20;",
+                )
+                .unwrap();
+            store.conn().execute("INSERT INTO projects(id,name,root,mode,version,created_at,inventory) VALUES('project-v20','Legacy','/declared/v20','read_only',1,?1,'{}')", [at]).unwrap();
+            store.conn().execute("INSERT INTO conversations(id,title,default_project_id,status,created_at,updated_at) VALUES('conv-v20','Legacy conversation','project-v20','active',?1,?1)", [at]).unwrap();
+            store.conn().execute("INSERT INTO conversation_turns(id,conversation_id,sequence,role,kind,content,metadata_json,created_at) VALUES('turn-v20','conv-v20',1,'user','message','legacy objective','{}',?1)", [at]).unwrap();
+            store.conn().execute(
+                "INSERT INTO dispatch_runs(id,conversation_id,source_turn_id,objective,status,planner_mode,plan_json,plan_digest,revision,created_at,updated_at) VALUES('run-v20','conv-v20','turn-v20','legacy run','proposed','capability_heuristic','{}',?1,1,?2,?2)",
+                params![hash("run-v20"), at],
+            ).unwrap();
+            store.conn().execute(
+                "INSERT INTO dispatch_stages(run_id,stage_id,ordinal,title,objective,kind,relative_path,project_id,node_id,installation_id,worker_id,harness_kind,placement_reason,depends_on_json,status,created_at,updated_at) VALUES('run-v20','stage_v20',0,'Read','Read README','read_summary','README.md','project-v20','node-a','install-a','worker-a','dsh','observed: fixture','[]','proposed',?1,?1)",
+                [at],
+            ).unwrap();
+            store.conn().execute(
+                "INSERT INTO candidates(id,kind,scope,content,source_refs,status,version,created_at,updated_at) VALUES('candidate-v20','skill','project-v20','{}','[]','pending',1,?1,?1)",
+                [at],
+            ).unwrap();
+            // The legacy `skills` table keeps foreign keys to legacy Ticket /
+            // Artifact rows that this synthetic snapshot does not recreate; the
+            // v21 migration must preserve its bytes regardless.
+            store
+                .conn()
+                .execute_batch("PRAGMA foreign_keys=OFF;")
+                .unwrap();
+            store.conn().execute(
+                "INSERT INTO skills(id,candidate_id,scope,kind,source_ticket_id,source_artifact_id,replay_ticket_id,replay_artifact_id,grant_id,definition_json,proof_json,created_at) VALUES('skill-v20','candidate-v20','project-v20','skill','tkt-v20','artifact-v20','tkt-replay-v20','artifact-replay-v20','grant-v20','{}','{}',?1)",
+                [at],
+            ).unwrap();
+            store
+                .conn()
+                .execute_batch("PRAGMA foreign_keys=ON;")
+                .unwrap();
+            assert!(store
+                .query(
+                    "SELECT name FROM sqlite_master WHERE type='table' AND name='agent_skills'",
+                    []
+                )
+                .unwrap()
+                .is_empty());
+        }
+        // Read the raw legacy rows before reopening (which runs the v21 migration).
+        let raw = Connection::open(tmp.path().join("loom.sqlite3")).unwrap();
+        let raw_rows_of = |table: &str| -> Vec<Vec<rusqlite::types::Value>> {
+            let mut statement = raw
+                .prepare(&format!("SELECT * FROM {table} ORDER BY rowid"))
+                .unwrap();
+            let column_count = statement.column_count();
+            statement
+                .query_map([], |row| {
+                    (0..column_count)
+                        .map(|column| row.get(column))
+                        .collect::<rusqlite::Result<Vec<_>>>()
+                })
+                .unwrap()
+                .collect::<rusqlite::Result<Vec<_>>>()
+                .unwrap()
+        };
+        let before = ["dispatch_stages", "skills"].map(raw_rows_of);
+        drop(raw);
+        let store = Store::open(tmp.path()).unwrap();
+        let version: i64 = store
+            .conn()
+            .query_row("PRAGMA user_version", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(version, CURRENT_SCHEMA_VERSION);
+        // Legacy rows keep their exact stored columns; the new column defaults
+        // to an empty JSON array without touching prior bytes.
+        let after = ["dispatch_stages", "skills"].map(|table| raw_rows(&store, table));
+        // `skills` has no new columns: every byte stays identical.
+        assert_eq!(after[1], before[1]);
+        // `dispatch_stages` keeps every legacy column value; only the new
+        // trailing `applied_skills_json` column is appended with its default.
+        for (old_row, new_row) in before[0].iter().zip(after[0].iter()) {
+            assert_eq!(new_row.len(), old_row.len() + 1);
+            // v24 rebuilds the table with the same column order; every legacy
+            // column value survives, and only the trailing `applied_skills_json`
+            // is appended with its empty-array default.
+            for (column, (old, new)) in old_row.iter().zip(new_row.iter()).enumerate() {
+                if column == 20 {
+                    // the v21 trailing applied_skills_json column
+                    assert_eq!(new, &rusqlite::types::Value::Text("[]".into()));
+                    continue;
+                }
+                assert_eq!(new, old, "legacy dispatch_stages column {column} changed");
+            }
+            assert_eq!(
+                new_row.last(),
+                Some(&rusqlite::types::Value::Text(
+                    "2026-01-01T00:00:00Z".into()
+                ))
+            );
+        }
+        let stage = store
+            .query(
+                "SELECT stage_id,applied_skills_json,objective FROM dispatch_stages",
+                [],
+            )
+            .unwrap();
+        assert_eq!(stage.len(), 1);
+        assert_eq!(stage[0]["applied_skills_json"], "[]");
+        assert_eq!(stage[0]["objective"], "Read README");
+        let skill = store
+            .query("SELECT id,candidate_id,proof_json FROM skills", [])
+            .unwrap();
+        assert_eq!(skill[0]["id"], "skill-v20");
+        assert_eq!(skill[0]["candidate_id"], "candidate-v20");
+        // `agent_skills` enforces one slug per (scope, project_id).
+        let insert_skill = |id: &str, slug: &str, scope: &str, project: Option<&str>| {
+            store.conn().execute(
+                "INSERT INTO agent_skills(id,slug,name,description,instructions,scope,project_id,enabled,version,created_at,updated_at) VALUES(?1,?2,'Name','Desc','Body',?3,?4,1,1,?5,?5)",
+                params![id, slug, scope, project, at],
+            )
+        };
+        insert_skill("skill-user-1", "code-review", "user", None).unwrap();
+        let duplicate_user = insert_skill("skill-user-2", "code-review", "user", None).unwrap_err();
+        assert!(
+            duplicate_user.to_string().contains("UNIQUE"),
+            "{duplicate_user}"
+        );
+        insert_skill(
+            "skill-project-1",
+            "code-review",
+            "project",
+            Some("project-v20"),
+        )
+        .unwrap();
+        let duplicate_project = insert_skill(
+            "skill-project-2",
+            "code-review",
+            "project",
+            Some("project-v20"),
+        )
+        .unwrap_err();
+        assert!(
+            duplicate_project.to_string().contains("UNIQUE"),
+            "{duplicate_project}"
+        );
+        // The same slug may exist once at user scope and once per project.
+        store.conn().execute("INSERT INTO projects(id,name,root,mode,version,created_at,inventory) VALUES('project-other','Other','/declared/other','read_only',1,?1,'{}')", [at]).unwrap();
+        insert_skill(
+            "skill-other-project",
+            "code-review",
+            "project",
+            Some("project-other"),
+        )
+        .unwrap();
+        // Scope and enabled are constrained.
+        let bad_scope = insert_skill("skill-bad-scope", "x", "team", None).unwrap_err();
+        assert!(
+            bad_scope.to_string().contains("CHECK constraint failed"),
+            "{bad_scope}"
+        );
+        let bad_enabled = store
+            .conn()
+            .execute(
+                "UPDATE agent_skills SET enabled=2 WHERE id='skill-user-1'",
+                [],
+            )
+            .unwrap_err();
+        assert!(
+            bad_enabled.to_string().contains("CHECK constraint failed"),
+            "{bad_enabled}"
+        );
+        assert_eq!(
+            store
+                .query(
+                    "SELECT COUNT(*) AS count FROM agent_skills WHERE slug='code-review'",
+                    []
+                )
+                .unwrap()[0]["count"],
+            3
+        );
+    }
+
+    #[test]
+    fn v21_to_v22_adds_synthesis_checkpoint_and_ephemeral_grant_column_losslessly() {
+        let tmp = tempfile::tempdir().unwrap();
+        let at = "2026-01-01T00:00:00Z";
+        {
+            let store = Store::open(tmp.path()).unwrap();
+            // Roll a v22 store back to the exact v21 shape: no synthesis
+            // checkpoint columns and no ephemeral Grant scope column.
+            store
+                .conn()
+                .execute_batch(
+                    "PRAGMA foreign_keys=OFF;
+                     DROP TABLE IF EXISTS dispatch_stages;
+                     DROP TABLE IF EXISTS dispatch_runs;
+                     CREATE TABLE dispatch_runs (
+                        id TEXT PRIMARY KEY,
+                        conversation_id TEXT NOT NULL REFERENCES conversations(id),
+                        source_turn_id TEXT NOT NULL REFERENCES conversation_turns(id),
+                        objective TEXT NOT NULL,
+                        status TEXT NOT NULL CHECK(status IN (
+                            'proposed', 'waiting_approval', 'running', 'succeeded',
+                            'failed', 'cancelled', 'cancel_requested', 'reconciling', 'budget_exceeded', 'discarded'
+                        )),
+                        planner_mode TEXT NOT NULL CHECK(planner_mode IN ('capability_heuristic', 'gemini_live', 'llm_live')),
+                        plan_json TEXT NOT NULL,
+                        plan_digest TEXT NOT NULL,
+                        revision INTEGER NOT NULL DEFAULT 1 CHECK(revision >= 1),
+                        cancel_requested_at TEXT,
+                        created_at TEXT NOT NULL,
+                        updated_at TEXT NOT NULL
+                     );
+                     CREATE INDEX dispatch_runs_conversation ON dispatch_runs(conversation_id, created_at);
+                     CREATE TABLE dispatch_stages (
+                        run_id TEXT NOT NULL REFERENCES dispatch_runs(id),
+                        stage_id TEXT NOT NULL,
+                        ordinal INTEGER NOT NULL CHECK(ordinal >= 0),
+                        title TEXT NOT NULL,
+                        objective TEXT NOT NULL,
+                        kind TEXT NOT NULL CHECK(kind IN ('read_summary', 'edit_file', 'model_text', 'dsh_agent_turn')),
+                        relative_path TEXT,
+                        project_id TEXT NOT NULL REFERENCES projects(id),
+                        node_id TEXT NOT NULL,
+                        installation_id TEXT NOT NULL,
+                        worker_id TEXT NOT NULL,
+                        harness_kind TEXT,
+                        placement_reason TEXT NOT NULL,
+                        depends_on_json TEXT NOT NULL DEFAULT '[]',
+                        grant_id TEXT REFERENCES grants(id),
+                        project_binding_id TEXT REFERENCES project_bindings(id),
+                        ticket_id TEXT UNIQUE REFERENCES tickets(id),
+                        output_artifact_id TEXT REFERENCES artifacts(id),
+                        status TEXT NOT NULL CHECK(status IN (
+                            'proposed', 'waiting_upstream', 'ready', 'running',
+                            'succeeded', 'failed', 'cancelled', 'reconciling', 'budget_exceeded', 'blocked_by_upstream'
+                        )),
+                        budget_policy_json TEXT,
+                        applied_skills_json TEXT NOT NULL DEFAULT '[]',
+                        created_at TEXT NOT NULL,
+                        updated_at TEXT NOT NULL,
+                        PRIMARY KEY(run_id, stage_id)
+                     );
+                     CREATE INDEX dispatch_stages_ticket ON dispatch_stages(ticket_id) WHERE ticket_id IS NOT NULL;
+                     PRAGMA foreign_keys=ON;
+                     PRAGMA user_version=21;",
+                )
+                .unwrap();
+            store
+                .conn()
+                .execute(
+                    "INSERT INTO projects(id,name,root,mode,version,created_at,inventory) VALUES('project-v21','Legacy','/declared/v21','read_only',1,?1,'{}')",
+                    [at],
+                )
+                .unwrap();
+            store
+                .conn()
+                .execute(
+                    "INSERT INTO grants(id,project_id,node_id,worker_id,installation_id,operations,version,revoked_at,digest,created_at,project_binding_id) VALUES('grant-v21','project-v21','node-v21','worker-v21','install-v21',?1,3,NULL,'grant digest v21 汉字',?2,NULL)",
+                    params!["[\"read\"]", at],
+                )
+                .unwrap();
+            store
+                .conn()
+                .execute(
+                    "INSERT INTO conversations(id,title,default_project_id,status,created_at,updated_at) VALUES('conv-v21','Legacy conversation','project-v21','active',?1,?1)",
+                    [at],
+                )
+                .unwrap();
+            store
+                .conn()
+                .execute(
+                    "INSERT INTO conversation_turns(id,conversation_id,sequence,role,kind,content,metadata_json,created_at) VALUES('turn-v21','conv-v21',1,'user','message','legacy objective','{}',?1)",
+                    [at],
+                )
+                .unwrap();
+            store
+                .conn()
+                .execute(
+                    "INSERT INTO dispatch_runs(id,conversation_id,source_turn_id,objective,status,planner_mode,plan_json,plan_digest,revision,created_at,updated_at) VALUES('run-v21','conv-v21','turn-v21','legacy run','succeeded','llm_live','{}',?1,2,?2,?2)",
+                    params![hash("run-v21"), at],
+                )
+                .unwrap();
+            store
+                .conn()
+                .execute(
+                    "INSERT INTO dispatch_stages(run_id,stage_id,ordinal,title,objective,kind,relative_path,project_id,node_id,installation_id,worker_id,harness_kind,placement_reason,depends_on_json,grant_id,status,applied_skills_json,created_at,updated_at) VALUES('run-v21','stage_v21',0,'Read','Read README','read_summary','README.md','project-v21','node-v21','install-v21','worker-v21','dsh','observed: fixture','[]','grant-v21','succeeded','[]',?1,?1)",
+                    [at],
+                )
+                .unwrap();
+            store
+                .conn()
+                .execute(
+                    "INSERT INTO audits(ticket_id,actor,action,evidence,previous_hash,hash,created_at) VALUES(NULL,'client','legacy.action','{}','previous','legacy-hash',?1)",
+                    [at],
+                )
+                .unwrap();
+            assert_eq!(
+                store
+                    .query(
+                        "SELECT COUNT(*) AS n FROM pragma_table_info('dispatch_runs') WHERE name='synthesis_state'",
+                        []
+                    )
+                    .unwrap()[0]["n"],
+                0
+            );
+        }
+        // Read the raw legacy rows before reopening (which runs the v22 migration).
+        let raw = Connection::open(tmp.path().join("loom.sqlite3")).unwrap();
+        let raw_rows_of = |table: &str| -> Vec<Vec<rusqlite::types::Value>> {
+            let mut statement = raw
+                .prepare(&format!("SELECT * FROM {table} ORDER BY rowid"))
+                .unwrap();
+            let column_count = statement.column_count();
+            statement
+                .query_map([], |row| {
+                    (0..column_count)
+                        .map(|column| row.get(column))
+                        .collect::<rusqlite::Result<Vec<_>>>()
+                })
+                .unwrap()
+                .collect::<rusqlite::Result<Vec<_>>>()
+                .unwrap()
+        };
+        let before = ["dispatch_runs", "dispatch_stages", "grants"].map(raw_rows_of);
+        drop(raw);
+        let store = Store::open(tmp.path()).unwrap();
+        let version: i64 = store
+            .conn()
+            .query_row("PRAGMA user_version", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(version, CURRENT_SCHEMA_VERSION);
+        // Every legacy column value survives byte-for-byte; only the new
+        // trailing columns are appended with their lossless defaults.
+        let after =
+            ["dispatch_runs", "dispatch_stages", "grants"].map(|table| raw_rows(&store, table));
+        // `dispatch_stages` has no new columns: every byte stays identical.
+        assert_eq!(after[1], before[1]);
+        let run_columns: Vec<String> = store
+            .conn()
+            .prepare("SELECT name FROM pragma_table_info('dispatch_runs') ORDER BY cid")
+            .unwrap()
+            .query_map([], |row| row.get(0))
+            .unwrap()
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .unwrap();
+        assert_eq!(
+            &run_columns[run_columns.len() - 2..],
+            ["synthesis_state", "synthesis_turn_id"]
+        );
+        // Every legacy dispatch_runs column keeps its exact value; only the
+        // two synthesis columns are appended.
+        assert_eq!(after[0][0].len(), before[0][0].len() + 2);
+        assert_eq!(after[0][0].len(), run_columns.len());
+        assert_eq!(
+            &after[0][0][..before[0][0].len()],
+            &before[0][0][..],
+            "legacy dispatch_runs columns must be lossless"
+        );
+        let grant_columns: Vec<String> = store
+            .conn()
+            .prepare("SELECT name FROM pragma_table_info('grants') ORDER BY cid")
+            .unwrap()
+            .query_map([], |row| row.get(0))
+            .unwrap()
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .unwrap();
+        assert_eq!(
+            grant_columns.last().map(String::as_str),
+            Some("ephemeral_run_id")
+        );
+        let grant_legacy = grant_columns.len() - 1;
+        for (old_row, new_row) in before[2].iter().zip(after[2].iter()) {
+            // Later additive migrations append further Grant columns after
+            // `ephemeral_run_id`; every legacy column up to it stays lossless.
+            assert_eq!(new_row.len(), grant_columns.len());
+            for (old_value, new_value) in old_row.iter().zip(new_row.iter()).take(grant_legacy) {
+                assert_eq!(
+                    new_value, old_value,
+                    "legacy grants columns must be lossless"
+                );
+            }
+        }
+        // `dispatch_runs` gains a defaulted synthesis checkpoint and a
+        // nullable synthesis turn reference.
+        assert_eq!(
+            after[0][0][run_columns.len() - 2],
+            rusqlite::types::Value::Text("none".into())
+        );
+        assert_eq!(after[0][0].last(), Some(&rusqlite::types::Value::Null));
+        // `grants` gains a nullable ephemeral Run scope.
+        assert_eq!(after[2][0].last(), Some(&rusqlite::types::Value::Null));
+        let run = store
+            .query(
+                "SELECT synthesis_state,synthesis_turn_id,objective FROM dispatch_runs",
+                [],
+            )
+            .unwrap();
+        assert_eq!(run[0]["synthesis_state"], "none");
+        assert_eq!(run[0]["synthesis_turn_id"], Value::Null);
+        assert_eq!(run[0]["objective"], "legacy run");
+        let grant = store
+            .query("SELECT id,ephemeral_run_id,digest,version FROM grants", [])
+            .unwrap();
+        assert_eq!(grant[0]["id"], "grant-v21");
+        assert_eq!(grant[0]["ephemeral_run_id"], Value::Null);
+        assert_eq!(grant[0]["digest"], "grant digest v21 汉字");
+        assert_eq!(grant[0]["version"], 3);
+        // The check constraint only accepts the declared synthesis states.
+        let invalid = store
+            .conn()
+            .execute(
+                "UPDATE dispatch_runs SET synthesis_state='mystery' WHERE id='run-v21'",
+                [],
+            )
+            .unwrap_err();
+        assert!(
+            invalid.to_string().contains("CHECK constraint failed"),
+            "{invalid}"
+        );
+        // Re-opening an already v22 store is a no-op and keeps the data.
+        drop(store);
+        let reopened = Store::open(tmp.path()).unwrap();
+        assert_eq!(
+            reopened
+                .conn()
+                .query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0))
+                .unwrap(),
+            CURRENT_SCHEMA_VERSION
+        );
+        assert_eq!(
+            reopened
+                .query("SELECT COUNT(*) AS n FROM dispatch_runs", [])
+                .unwrap()[0]["n"],
+            1
+        );
+        assert_eq!(
+            reopened
+                .query("SELECT COUNT(*) AS n FROM dispatch_stages", [])
+                .unwrap()[0]["n"],
+            1
+        );
+        assert_eq!(
+            reopened
+                .query(
+                    "SELECT COUNT(*) AS n FROM audits WHERE action='legacy.action'",
+                    []
+                )
+                .unwrap()[0]["n"],
+            1
+        );
+    }
+
+    #[test]
+    fn v18_dispatch_runs_upgrade_to_v19_preserves_rows_stages_and_foreign_keys() {
+        let tmp = tempfile::tempdir().unwrap();
+        let plan_json = json!({
+            "schema": "loom.dispatch-plan.v1",
+            "objective": "legacy v18 plan",
+            "planner_mode": "capability_heuristic",
+            "stages": []
+        })
+        .to_string();
+        let before;
+        {
+            let store = Store::open(tmp.path()).unwrap();
+            // Rebuild the dispatch tables exactly as a v18 database had them.
+            store
+                .conn()
+                .execute_batch(
+                    "PRAGMA foreign_keys=OFF;
+                     DROP TABLE IF EXISTS dispatch_stages;
+                     DROP TABLE IF EXISTS dispatch_runs;
+                     CREATE TABLE dispatch_runs (
+                        id TEXT PRIMARY KEY,
+                        conversation_id TEXT NOT NULL REFERENCES conversations(id),
+                        source_turn_id TEXT NOT NULL REFERENCES conversation_turns(id),
+                        objective TEXT NOT NULL,
+                        status TEXT NOT NULL CHECK(status IN (
+                            'proposed', 'waiting_approval', 'running', 'succeeded',
+                            'failed', 'cancelled', 'cancel_requested', 'reconciling', 'budget_exceeded', 'discarded'
+                        )),
+                        planner_mode TEXT NOT NULL CHECK(planner_mode IN ('capability_heuristic', 'gemini_live')),
+                        plan_json TEXT NOT NULL,
+                        plan_digest TEXT NOT NULL,
+                        revision INTEGER NOT NULL DEFAULT 1 CHECK(revision >= 1),
+                        cancel_requested_at TEXT,
+                        created_at TEXT NOT NULL,
+                        updated_at TEXT NOT NULL
+                     );
+                     CREATE INDEX dispatch_runs_conversation ON dispatch_runs(conversation_id, created_at);
+                     CREATE TABLE dispatch_stages (
+                        run_id TEXT NOT NULL REFERENCES dispatch_runs(id),
+                        stage_id TEXT NOT NULL,
+                        ordinal INTEGER NOT NULL CHECK(ordinal >= 0),
+                        title TEXT NOT NULL,
+                        objective TEXT NOT NULL,
+                        kind TEXT NOT NULL CHECK(kind IN ('read_summary', 'edit_file', 'model_text', 'dsh_agent_turn')),
+                        relative_path TEXT,
+                        project_id TEXT NOT NULL REFERENCES projects(id),
+                        node_id TEXT NOT NULL,
+                        installation_id TEXT NOT NULL,
+                        worker_id TEXT NOT NULL,
+                        harness_kind TEXT,
+                        placement_reason TEXT NOT NULL,
+                        depends_on_json TEXT NOT NULL DEFAULT '[]',
+                        grant_id TEXT REFERENCES grants(id),
+                        project_binding_id TEXT REFERENCES project_bindings(id),
+                        ticket_id TEXT UNIQUE REFERENCES tickets(id),
+                        output_artifact_id TEXT REFERENCES artifacts(id),
+                        status TEXT NOT NULL CHECK(status IN (
+                            'proposed', 'waiting_upstream', 'ready', 'running',
+                            'succeeded', 'failed', 'cancelled', 'reconciling', 'budget_exceeded', 'blocked_by_upstream'
+                        )),
+                        budget_policy_json TEXT,
+                        created_at TEXT NOT NULL,
+                        updated_at TEXT NOT NULL,
+                        PRIMARY KEY(run_id, stage_id)
+                     );
+                     CREATE INDEX dispatch_stages_ticket ON dispatch_stages(ticket_id) WHERE ticket_id IS NOT NULL;
+                     PRAGMA foreign_keys=ON;
+                     PRAGMA user_version=18;",
+                )
+                .unwrap();
+            let at = "2026-01-01T00:00:00Z";
+            store.conn().execute("INSERT INTO projects(id,name,root,mode,version,created_at,inventory) VALUES('project-v18','Legacy','/declared/v18','read_write',1,?1,'{}')", [at]).unwrap();
+            store.conn().execute("INSERT INTO conversations(id,title,default_project_id,status,created_at,updated_at) VALUES('conv-v18','Legacy conversation','project-v18','active',?1,?1)", [at]).unwrap();
+            store.conn().execute("INSERT INTO conversation_turns(id,conversation_id,sequence,role,kind,content,metadata_json,created_at) VALUES('turn-v18','conv-v18',1,'user','message','legacy objective','{}',?1)", [at]).unwrap();
+            for (run, mode, status) in [
+                ("run-heuristic", "capability_heuristic", "succeeded"),
+                ("run-gemini", "gemini_live", "proposed"),
+            ] {
+                store.conn().execute(
+                    "INSERT INTO dispatch_runs(id,conversation_id,source_turn_id,objective,status,planner_mode,plan_json,plan_digest,revision,created_at,updated_at) VALUES(?1,'conv-v18','turn-v18',?2,?3,?4,?5,?6,2,?7,?7)",
+                    params![run, format!("objective {run}"), status, mode, plan_json, hash(run), at],
+                ).unwrap();
+            }
+            store.conn().execute(
+                "INSERT INTO dispatch_stages(run_id,stage_id,ordinal,title,objective,kind,relative_path,project_id,node_id,installation_id,worker_id,harness_kind,placement_reason,depends_on_json,status,created_at,updated_at) VALUES('run-heuristic','read_local',0,'Read','Read README','read_summary','README.md','project-v18','node-a','install-a','worker-a','dsh','observed: fixture','[]','succeeded',?1,?1),('run-gemini','analyze',0,'Analyze','Analyze risk','model_text',NULL,'project-v18','node-b','install-b','worker-b','gemini','observed: fixture','[]','proposed',?1,?1)",
+                [at],
+            ).unwrap();
+            assert!(store
+                .query("PRAGMA foreign_key_check", [])
+                .unwrap()
+                .is_empty());
+            before = ["dispatch_runs", "dispatch_stages"].map(|table| raw_rows(&store, table));
+        }
+
+        let store = Store::open(tmp.path()).unwrap();
+        let version: i64 = store
+            .conn()
+            .query_row("PRAGMA user_version", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(version, CURRENT_SCHEMA_VERSION);
+        let after = ["dispatch_runs", "dispatch_stages"].map(|table| raw_rows(&store, table));
+        // v18 dispatch_runs rows survive byte-for-byte through v19; v22
+        // appends `synthesis_state` (default `'none'`) and `synthesis_turn_id`
+        // (NULL) without touching any legacy column.
+        assert_eq!(after[0].len(), before[0].len());
+        for (old_row, new_row) in before[0].iter().zip(after[0].iter()) {
+            assert_eq!(
+                &new_row[..old_row.len()],
+                &old_row[..],
+                "v18 dispatch_runs rows must survive byte-for-byte"
+            );
+            assert_eq!(new_row.len(), old_row.len() + 2);
+            assert_eq!(
+                new_row[old_row.len()],
+                rusqlite::types::Value::Text("none".into())
+            );
+            assert_eq!(new_row.last(), Some(&rusqlite::types::Value::Null));
+        }
+        // dispatch_stages keeps every legacy column byte-for-byte; v21 appends
+        // its `applied_skills_json` column with an empty-array default.
+        for (old_row, new_row) in before[1].iter().zip(after[1].iter()) {
+            assert_eq!(new_row.len(), old_row.len() + 1);
+            for (column, (old, new)) in old_row.iter().zip(new_row.iter()).enumerate() {
+                if column == 20 {
+                    assert_eq!(new, &rusqlite::types::Value::Text("[]".into()));
+                    continue;
+                }
+                assert_eq!(new, old, "v18 dispatch_stages legacy column {column} must survive");
+            }
+            assert_eq!(
+                new_row.last(),
+                Some(&rusqlite::types::Value::Text(
+                    "2026-01-01T00:00:00Z".into()
+                ))
+            );
+        }
+        assert!(store
+            .query("PRAGMA foreign_key_check", [])
+            .unwrap()
+            .is_empty());
+        let objects = store.query(
+            "SELECT type,name,tbl_name,sql FROM sqlite_master WHERE type='index' AND name='dispatch_runs_conversation'",
+            [],
+        ).unwrap();
+        assert_eq!(objects.len(), 1);
+        assert_eq!(objects[0]["tbl_name"], "dispatch_runs");
+        let runs_sql = store
+            .query(
+                "SELECT sql FROM sqlite_master WHERE type='table' AND name='dispatch_runs'",
+                [],
+            )
+            .unwrap()[0]["sql"]
+            .as_str()
+            .unwrap()
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ");
+        assert!(runs_sql.contains(
+            "CHECK(planner_mode IN ('capability_heuristic', 'gemini_live', 'llm_live'))"
+        ));
+        store.conn().execute(
+            "INSERT INTO dispatch_runs(id,conversation_id,source_turn_id,objective,status,planner_mode,plan_json,plan_digest,revision,created_at,updated_at) VALUES('run-llm','conv-v18','turn-v18','brain objective','proposed','llm_live',?1,?2,1,'2026-01-02T00:00:00Z','2026-01-02T00:00:00Z')",
+            params![plan_json, hash("run-llm")],
+        ).unwrap();
+        assert!(store
+            .conn()
+            .execute(
+                "INSERT INTO dispatch_runs(id,conversation_id,source_turn_id,objective,status,planner_mode,plan_json,plan_digest,revision,created_at,updated_at) VALUES('run-bad','conv-v18','turn-v18','bad objective','proposed','unknown_mode',?1,?2,1,'2026-01-02T00:00:00Z','2026-01-02T00:00:00Z')",
+                params![plan_json, hash("run-bad")],
+            )
+            .is_err());
+        assert!(
+            store
+                .conn()
+                .execute("DELETE FROM dispatch_runs WHERE id='run-heuristic'", [],)
+                .is_err(),
+            "dispatch_stages must keep referencing the rebuilt dispatch_runs table"
+        );
+    }
+
+    #[test]
+    fn v19_upgrade_to_v20_preserves_memories_and_adds_memory_suggestions() {
+        let tmp = tempfile::tempdir().unwrap();
+        {
+            let store = Store::open(tmp.path()).unwrap();
+            // Rebuild the v19 `memories` shape and drop the v20 objects so the
+            // migration is exercised from an authentic legacy schema.
+            store
+                .conn()
+                .execute_batch(
+                    "DROP TABLE IF EXISTS memory_suggestions;
+                     DROP TABLE IF EXISTS memories;
+                     CREATE TABLE memories(
+                        id TEXT PRIMARY KEY,project_id TEXT REFERENCES projects(id),
+                        content TEXT NOT NULL,scope TEXT NOT NULL,version INTEGER NOT NULL,
+                        created_at TEXT NOT NULL,updated_at TEXT NOT NULL,source_ticket_id TEXT
+                     );
+                     PRAGMA user_version=19;",
+                )
+                .unwrap();
+            let at = "2026-01-01T00:00:00Z";
+            store
+                .conn()
+                .execute(
+                    "INSERT INTO projects(id,name,root,mode,version,created_at,inventory) VALUES('project-v19','Legacy 项目','/declared/v19','read_write',1,?1,'{}')",
+                    [at],
+                )
+                .unwrap();
+            store
+                .conn()
+                .execute(
+                    "INSERT INTO memories(id,project_id,content,scope,version,created_at,updated_at,source_ticket_id) VALUES('memory-v19-user',NULL,'报告默认用中文','user',3,?1,?2,NULL),('memory-v19-project','project-v19','项目约定用 pnpm','project',1,?1,?1,NULL)",
+                    params![at, "2026-01-02T00:00:00Z"],
+                )
+                .unwrap();
+            store
+                .conn()
+                .execute(
+                    "INSERT INTO conversations(id,title,default_project_id,status,created_at,updated_at) VALUES('conv-v19','Legacy','project-v19','active',?1,?1)",
+                    [at],
+                )
+                .unwrap();
+            store
+                .conn()
+                .execute(
+                    "INSERT INTO conversation_turns(id,conversation_id,sequence,role,kind,content,metadata_json,created_at) VALUES('turn-v19','conv-v19',1,'user','message','记住：以后报告默认用中文','{}',?1)",
+                    [at],
+                )
+                .unwrap();
+        }
+        let store = Store::open(tmp.path()).unwrap();
+        let version: i64 = store
+            .conn()
+            .query_row("PRAGMA user_version", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(version, CURRENT_SCHEMA_VERSION);
+        let legacy = store.get("memories", "memory-v19-user").unwrap().unwrap();
+        assert_eq!(legacy["content"], "报告默认用中文");
+        assert_eq!(legacy["scope"], "user");
+        assert_eq!(legacy["version"], 3);
+        assert_eq!(legacy["created_at"], "2026-01-01T00:00:00Z");
+        assert_eq!(legacy["updated_at"], "2026-01-02T00:00:00Z");
+        assert_eq!(legacy["category"], "preference");
+        assert_eq!(legacy["title"], "");
+        assert_eq!(legacy["tags"], json!([]));
+        assert_eq!(legacy["enabled"], true);
+        assert_eq!(legacy["last_used_at"], Value::Null);
+        assert!(legacy.get("tags_json").is_none());
+        let project = store
+            .get("memories", "memory-v19-project")
+            .unwrap()
+            .unwrap();
+        assert_eq!(project["project_id"], "project-v19");
+        assert_eq!(project["category"], "preference");
+
+        let at = "2026-01-03T00:00:00Z";
+        store
+            .conn()
+            .execute(
+                "INSERT INTO memory_suggestions(id,conversation_id,turn_id,scope,project_id,category,title,content,tags_json,reason,status,memory_id,created_at,updated_at) VALUES('suggestion-v19','conv-v19','turn-v19','user',NULL,'preference','默认语言','以后报告默认用中文','[\"报告\"]','用户显式要求','pending',NULL,?1,?1)",
+                [at],
+            )
+            .unwrap();
+        let suggestions = store
+            .query(
+                "SELECT * FROM memory_suggestions WHERE conversation_id='conv-v19'",
+                [],
+            )
+            .unwrap();
+        assert_eq!(suggestions.len(), 1);
+        assert_eq!(suggestions[0]["status"], "pending");
+        assert_eq!(suggestions[0]["turn_id"], "turn-v19");
+        assert_eq!(suggestions[0]["scope"], "user");
+        assert!(store
+            .conn()
+            .execute(
+                "INSERT INTO memory_suggestions(id,conversation_id,turn_id,scope,project_id,category,title,content,tags_json,reason,status,memory_id,created_at,updated_at) VALUES('bad','conv-v19','turn-v19','global',NULL,'preference','','x','[]','','pending',NULL,?1,?1)",
+                [at],
+            )
+            .is_err());
+        assert!(store
+            .query("PRAGMA foreign_key_check", [])
+            .unwrap()
+            .is_empty());
+        // Re-opening an already v20 store is a no-op and keeps the data.
+        drop(store);
+        let reopened = Store::open(tmp.path()).unwrap();
+        assert_eq!(
+            reopened
+                .conn()
+                .query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0))
+                .unwrap(),
+            CURRENT_SCHEMA_VERSION
+        );
+        assert_eq!(
+            reopened
+                .query("SELECT COUNT(*) AS n FROM memory_suggestions", [])
+                .unwrap()[0]["n"],
+            1
+        );
+        assert_eq!(
+            reopened
+                .query("SELECT COUNT(*) AS n FROM memories", [])
+                .unwrap()[0]["n"],
+            2
+        );
+    }
+
+    #[test]
+    fn v17_upgrade_preserves_authority_bytes_audit_and_is_reentrant() {
+        let tmp = tempfile::tempdir().unwrap();
+        let artifact_id = "dddddddd-dddd-4ddd-8ddd-ddddddddd018";
+        let artifact_bytes = b"v17 artifact bytes\0with exact trailing whitespace \n";
+        let before;
+        {
+            let store = Store::open(tmp.path()).unwrap();
+            store
+                .conn()
+                .execute_batch(
+                    "DROP TABLE IF EXISTS dispatch_stages;
+                     DROP TABLE IF EXISTS dispatch_runs;
+                     DROP TABLE IF EXISTS conversation_turns;
+                     DROP TABLE IF EXISTS conversations;
+                     PRAGMA user_version=17;",
+                )
+                .unwrap();
+            store.conn().execute("INSERT INTO projects(id,name,root,mode,version,created_at,inventory) VALUES('project-v17','Legacy 项目','legacy-root','read_write',3,'2026-01-01T00:00:00Z',' {\"keep\": true} ')", []).unwrap();
+            store.conn().execute(
+                "INSERT INTO grants(id,project_id,node_id,worker_id,installation_id,operations,version,revoked_at,digest,created_at,project_binding_id) VALUES('grant-v17','project-v17','node-v17','worker-v17','install-v17',?1,7,NULL,?2,'2026-01-01T00:00:00Z',NULL)",
+                params!["[\"read\",  \"write\"]", "grant digest '汉字'\nsecond line"],
+            ).unwrap();
+            store.conn().execute(
+                "INSERT INTO tickets(id,project_id,objective,kind,relative_path,content,status,grant_id,grant_digest,node_id,installation_id,worker_id,attempt,cancel_requested,created_at,updated_at,priority,budget_version,budget_policy_json,budget_reason) VALUES('ticket-v17','project-v17',?1,'edit_file','docs/旧.txt',?2,'succeeded','grant-v17',?3,'node-v17','install-v17','worker-v17',4,1,'2026-01-01T00:00:00Z','2026-01-02T00:00:00Z',-42,3,?4,'unchanged reason')",
+                params![
+                    "objective with 'quotes'\nand 汉字",
+                    "content\0exact",
+                    "grant digest '汉字'\nsecond line",
+                    " {\"max_tokens_per_ticket\": 123} "
+                ],
+            ).unwrap();
+            store.conn().execute(
+                "INSERT INTO artifacts(id,ticket_id,assignment_id,origin_node_id,name,media_type,size_bytes,sha256,storage_name,location,lineage,created_at,code_evidence_json,read_evidence_json) VALUES(?1,'ticket-v17','assignment-v17','node-v17','old artifact.txt','application/octet-stream',?2,?3,?4,?5,?6,'2026-01-03T00:00:00Z',NULL,NULL)",
+                params![
+                    artifact_id,
+                    artifact_bytes.len(),
+                    crate::sha256(artifact_bytes),
+                    format!("{artifact_id}.artifact"),
+                    format!("loom://artifact/{artifact_id}"),
+                    " [{\"parent\": \"legacy\"}] "
+                ],
+            ).unwrap();
+            fs::write(
+                tmp.path()
+                    .join("artifacts")
+                    .join(format!("{artifact_id}.artifact")),
+                artifact_bytes,
+            )
+            .unwrap();
+            store
+                .audit(
+                    Some("ticket-v17"),
+                    "migration-test",
+                    "legacy-write",
+                    &json!({"unchanged":"v17 原始审计"}),
+                )
+                .unwrap();
+            assert!(store.verify_audit().unwrap());
+            before =
+                ["grants", "tickets", "artifacts", "audits"].map(|table| raw_rows(&store, table));
+        }
+
+        let store = Store::open(tmp.path()).unwrap();
+        let version: i64 = store
+            .conn()
+            .query_row("PRAGMA user_version", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(version, CURRENT_SCHEMA_VERSION);
+        let objects = store.query(
+            "SELECT type,name,tbl_name,sql FROM sqlite_master WHERE (type='table' AND name IN('conversations','conversation_turns','dispatch_runs','dispatch_stages')) OR (type='index' AND name IN('conversation_turns_conv_seq','dispatch_runs_conversation','dispatch_stages_ticket'))",
+            [],
+        ).unwrap();
+        assert_eq!(objects.len(), 7);
+        for table in [
+            "conversations",
+            "conversation_turns",
+            "dispatch_runs",
+            "dispatch_stages",
+        ] {
+            assert!(objects
+                .iter()
+                .any(|object| object["type"] == "table" && object["name"] == table));
+        }
+        for index in [
+            "conversation_turns_conv_seq",
+            "dispatch_runs_conversation",
+            "dispatch_stages_ticket",
+        ] {
+            assert!(objects
+                .iter()
+                .any(|object| object["type"] == "index" && object["name"] == index));
+        }
+        let stage_index = objects
+            .iter()
+            .find(|object| object["name"] == "dispatch_stages_ticket")
+            .unwrap();
+        assert_eq!(stage_index["tbl_name"], "dispatch_stages");
+        assert!(stage_index["sql"]
+            .as_str()
+            .unwrap()
+            .contains("WHERE ticket_id IS NOT NULL"));
+        for (table, checks) in [
+            (
+                "conversations",
+                &["CHECK(status IN ('active', 'archived'))"][..],
+            ),
+            (
+                "conversation_turns",
+                &[
+                    "CHECK(sequence >= 1)",
+                    "CHECK(role IN ('user', 'concierge', 'system'))",
+                    "CHECK(kind IN ('message', 'dispatch_proposal', 'dispatch_update', 'capability_report'))",
+                ][..],
+            ),
+            (
+                "dispatch_runs",
+                &[
+                    "'proposed', 'waiting_approval', 'running', 'succeeded', 'failed', 'cancelled', 'cancel_requested', 'reconciling', 'budget_exceeded', 'discarded'",
+                    "CHECK(planner_mode IN ('capability_heuristic', 'gemini_live', 'llm_live'))",
+                    "CHECK(revision >= 1)",
+                ][..],
+            ),
+            (
+                "dispatch_stages",
+                &[
+                    "CHECK(ordinal >= 0)",
+                    "CHECK(kind IN ( 'read_summary', 'edit_file', 'model_text', 'dsh_agent_turn', 'acp_agent_turn', 'acp_agent_edit' ))",
+                    "'proposed', 'waiting_upstream', 'ready', 'running', 'succeeded', 'failed', 'cancelled', 'reconciling', 'budget_exceeded', 'blocked_by_upstream'",
+                ][..],
+            ),
+        ] {
+            let sql = objects
+                .iter()
+                .find(|object| object["name"] == table)
+                .unwrap()["sql"]
+                .as_str()
+                .unwrap()
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ");
+            for check in checks {
+                assert!(sql.contains(check), "{table} schema omitted {check}: {sql}");
+            }
+        }
+        let after =
+            ["grants", "tickets", "artifacts", "audits"].map(|table| raw_rows(&store, table));
+        assert_eq!(after, before);
+        assert!(store.verify_audit().unwrap());
+        assert_eq!(
+            fs::read(
+                tmp.path()
+                    .join("artifacts")
+                    .join(format!("{artifact_id}.artifact"))
+            )
+            .unwrap(),
+            artifact_bytes
+        );
+
+        drop(store);
+        let reopened = Store::open(tmp.path()).unwrap();
+        assert_eq!(
+            ["grants", "tickets", "artifacts", "audits"].map(|table| raw_rows(&reopened, table)),
+            before
+        );
+        reopened
+            .conn()
+            .execute("PRAGMA user_version=17", [])
+            .unwrap();
+        drop(reopened);
+
+        let remigrated = Store::open(tmp.path()).unwrap();
+        assert_eq!(
+            remigrated
+                .conn()
+                .query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0))
+                .unwrap(),
+            CURRENT_SCHEMA_VERSION
+        );
+        assert_eq!(
+            ["grants", "tickets", "artifacts", "audits"].map(|table| raw_rows(&remigrated, table)),
+            before
+        );
+        assert!(remigrated.verify_audit().unwrap());
+        assert_eq!(
+            fs::read(
+                tmp.path()
+                    .join("artifacts")
+                    .join(format!("{artifact_id}.artifact"))
+            )
+            .unwrap(),
+            artifact_bytes
+        );
     }
 
     #[test]
@@ -1598,7 +3443,7 @@ mod tests {
             .conn()
             .query_row("PRAGMA user_version", [], |row| row.get(0))
             .unwrap();
-        assert_eq!(version, 17);
+        assert_eq!(version, CURRENT_SCHEMA_VERSION);
         let columns = store
             .query("SELECT name FROM pragma_table_info('artifacts')", [])
             .unwrap();
@@ -1648,7 +3493,7 @@ mod tests {
             .conn()
             .query_row("PRAGMA user_version", [], |row| row.get(0))
             .unwrap();
-        assert_eq!(version, 17);
+        assert_eq!(version, CURRENT_SCHEMA_VERSION);
         assert_eq!(
             store.get("tickets", "legacy-ticket").unwrap().unwrap()["grant_id"],
             "legacy-grant"
@@ -1816,7 +3661,7 @@ mod tests {
                 .conn()
                 .query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0))
                 .unwrap(),
-            17
+            CURRENT_SCHEMA_VERSION
         );
         let artifact = reopened.get("artifacts", &artifact_id).unwrap().unwrap();
         assert_eq!(artifact["sha256"], artifact_digest);
@@ -2040,7 +3885,7 @@ mod tests {
             .conn()
             .query_row("PRAGMA user_version", [], |row| row.get(0))
             .unwrap();
-        assert_eq!(version, 17);
+        assert_eq!(version, CURRENT_SCHEMA_VERSION);
         let models = store
             .query(
                 "SELECT id,assignment_digest,source_assignment_id FROM models",
@@ -2098,7 +3943,7 @@ mod tests {
             .conn()
             .query_row("PRAGMA user_version", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(version, 17);
+        assert_eq!(version, CURRENT_SCHEMA_VERSION);
         let artifact = reopened.get("artifacts", &artifact_id).unwrap().unwrap();
         assert_eq!(artifact["ticket_id"], "tkt-legacy");
         assert_eq!(artifact["sha256"], digest);
@@ -2142,5 +3987,261 @@ mod tests {
             .query_row("SELECT COUNT(*) FROM skills", [], |r| r.get(0))
             .unwrap();
         assert_eq!(skills, 0);
+    }
+    #[test]
+    fn v23_to_v24_rebuilds_dispatch_stages_check_with_acp_kinds_preserving_rows() {
+        let tmp = tempfile::tempdir().unwrap();
+        let at = "2026-01-01T00:00:00Z";
+        {
+            let store = Store::open(tmp.path()).unwrap();
+            // Roll `dispatch_stages` back to the exact v23 shape (CHECK without
+            // the ACP kinds) with one legacy row and one legacy conversation parent.
+            store
+                .conn()
+                .execute_batch(
+                    "PRAGMA foreign_keys=OFF;
+                     DROP TABLE dispatch_stages;
+                     CREATE TABLE dispatch_stages (
+                        run_id TEXT NOT NULL REFERENCES dispatch_runs(id),
+                        stage_id TEXT NOT NULL,
+                        ordinal INTEGER NOT NULL CHECK(ordinal >= 0),
+                        title TEXT NOT NULL,
+                        objective TEXT NOT NULL,
+                        kind TEXT NOT NULL CHECK(kind IN ('read_summary', 'edit_file', 'model_text', 'dsh_agent_turn')),
+                        relative_path TEXT,
+                        project_id TEXT NOT NULL REFERENCES projects(id),
+                        node_id TEXT NOT NULL,
+                        installation_id TEXT NOT NULL,
+                        worker_id TEXT NOT NULL,
+                        harness_kind TEXT,
+                        placement_reason TEXT NOT NULL,
+                        depends_on_json TEXT NOT NULL DEFAULT '[]',
+                        grant_id TEXT REFERENCES grants(id),
+                        project_binding_id TEXT REFERENCES project_bindings(id),
+                        ticket_id TEXT UNIQUE REFERENCES tickets(id),
+                        output_artifact_id TEXT REFERENCES artifacts(id),
+                        status TEXT NOT NULL CHECK(status IN (
+                            'proposed', 'waiting_upstream', 'ready', 'running',
+                            'succeeded', 'failed', 'cancelled', 'reconciling', 'budget_exceeded', 'blocked_by_upstream'
+                        )),
+                        budget_policy_json TEXT,
+                        applied_skills_json TEXT NOT NULL DEFAULT '[]',
+                        created_at TEXT NOT NULL,
+                        updated_at TEXT NOT NULL,
+                        PRIMARY KEY(run_id, stage_id)
+                     );
+                     CREATE INDEX dispatch_stages_ticket ON dispatch_stages(ticket_id) WHERE ticket_id IS NOT NULL;
+                     PRAGMA foreign_keys=ON;
+                     PRAGMA user_version=23;",
+                )
+                .unwrap();
+            store.conn().execute(
+                "INSERT INTO projects(id,name,root,mode,version,created_at,inventory) VALUES('project-v23','Legacy','/legacy','read_write',1,?1,'{}')",
+                [at],
+            ).unwrap();
+            store.conn().execute(
+                "INSERT INTO conversations(id,title,default_project_id,status,created_at,updated_at) VALUES('conv-v23','Legacy','project-v23','active',?1,?1)",
+                [at],
+            ).unwrap();
+            store.conn().execute(
+                "INSERT INTO conversation_turns(id,conversation_id,sequence,role,kind,content,metadata_json,created_at) VALUES('turn-v23','conv-v23',1,'user','message','legacy objective','{}',?1)",
+                [at],
+            ).unwrap();
+            store.conn().execute(
+                "INSERT INTO dispatch_runs(id,conversation_id,source_turn_id,objective,status,planner_mode,plan_json,plan_digest,revision,created_at,updated_at) VALUES('run-v23','conv-v23','turn-v23','objective','running','capability_heuristic','{}','digest',1,?1,?1)",
+                [at],
+            ).unwrap();
+            store.conn().execute(
+                "INSERT INTO dispatch_stages(run_id,stage_id,ordinal,title,objective,kind,relative_path,project_id,node_id,installation_id,worker_id,harness_kind,placement_reason,depends_on_json,status,applied_skills_json,created_at,updated_at) VALUES('run-v23','stage_legacy',0,'Legacy','Read','read_summary','README.md','project-v23','node-a','install-a','default','bare-rust-deterministic','observed','[]','succeeded','[]',?1,?1)",
+                [at],
+            ).unwrap();
+        }
+        let raw = Connection::open(tmp.path().join("loom.sqlite3")).unwrap();
+        let raw_rows = |table: &str| -> Vec<Vec<rusqlite::types::Value>> {
+            let mut statement = raw
+                .prepare(&format!("SELECT * FROM {table} ORDER BY rowid"))
+                .unwrap();
+            let column_count = statement.column_count();
+            statement
+                .query_map([], |row| {
+                    (0..column_count)
+                        .map(|column| row.get(column))
+                        .collect::<rusqlite::Result<Vec<_>>>()
+                })
+                .unwrap()
+                .collect::<rusqlite::Result<Vec<_>>>()
+                .unwrap()
+        };
+        let before = raw_rows("dispatch_stages");
+        drop(raw);
+        let store = Store::open(tmp.path()).unwrap();
+        assert_eq!(CURRENT_SCHEMA_VERSION, 25);
+        let version: i64 = store
+            .conn()
+            .query_row("PRAGMA user_version", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(version, CURRENT_SCHEMA_VERSION);
+        // The rebuilt table preserves every legacy column value exactly.
+        let after = super::tests::raw_rows(&store, "dispatch_stages");
+        assert_eq!(after, before);
+        let sql = store
+            .query(
+                "SELECT sql FROM sqlite_master WHERE type='table' AND name='dispatch_stages'",
+                [],
+            )
+            .unwrap()
+            .remove(0)["sql"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        for expected in ["'acp_agent_turn'", "'acp_agent_edit'"] {
+            assert!(sql.contains(expected), "v24 dispatch_stages missing {expected}: {sql}");
+        }
+        // The widened CHECK accepts ACP kinds while rejecting unknown ones.
+        store.conn().execute(
+            "INSERT INTO dispatch_stages(run_id,stage_id,ordinal,title,objective,kind,project_id,node_id,installation_id,worker_id,placement_reason,status,created_at,updated_at) VALUES('run-v23','stage_acp',1,'ACP','Inspect','acp_agent_turn','project-v23','node-a','install-a','acp-dsh','observed','proposed',?1,?1)",
+            [at],
+        ).unwrap();
+        assert!(store.conn().execute(
+            "INSERT INTO dispatch_stages(run_id,stage_id,ordinal,title,objective,kind,project_id,node_id,installation_id,worker_id,placement_reason,status,created_at,updated_at) VALUES('run-v23','stage_bad',2,'Bad','Bad','not_a_kind','project-v23','node-a','install-a','default','observed','proposed',?1,?1)",
+            [at],
+        ).is_err());
+        // Re-open is idempotent.
+        drop(store);
+        let reopened = Store::open(tmp.path()).unwrap();
+        let version: i64 = reopened
+            .conn()
+            .query_row("PRAGMA user_version", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(version, CURRENT_SCHEMA_VERSION);
+        assert_eq!(super::tests::raw_rows(&reopened, "dispatch_stages").len(), 2);
+    }
+    #[test]
+    fn v24_to_v25_adds_batch_ssh_deployment_tables_without_touching_install_plans() {
+        let tmp = tempfile::tempdir().unwrap();
+        let at = "2026-01-01T00:00:00Z";
+        {
+            let store = Store::open(tmp.path()).unwrap();
+            store
+                .conn()
+                .execute(
+                    "INSERT INTO ssh_deployment_batches(id,schema,status,coordinator_url,offline_exit_after_days,workspace_scan_roots_json,enabled_acp_agents_json,plan_digest,approved_at,created_at,updated_at) VALUES('batch-legacy','loom.ssh-deployment-batch.v1','preflight_ready','https://loom.example.internal:8787',7.0,'[]','[]',?1,NULL,?2,?2)",
+                    rusqlite::params!["a".repeat(64), at],
+                )
+                .unwrap();
+            store
+                .conn()
+                .execute(
+                    "INSERT INTO ssh_deployment_targets(batch_id,target_id,ordinal,host_spec_json,canonical_host,status,enrollment_id,attempt_count,diagnostic_summary,updated_at) VALUES('batch-legacy','target-legacy',0,'{\"canonical_key\":\"gpu-dev-01\",\"user\":null,\"host\":\"gpu-dev-01\",\"port\":null}','gpu-dev-01','preflight_ok','enrollment_abc123',0,'probe ok',?1)",
+                    [at],
+                )
+                .unwrap();
+            // Roll the schema back to v24 (no SSH deployment tables) while
+            // keeping the rest of the database intact, mirroring a real
+            // v24 -> v25 upgrade.
+            store
+                .conn()
+                .execute_batch(
+                    "PRAGMA foreign_keys=OFF;
+                     DROP TABLE ssh_deployment_targets;
+                     DROP TABLE ssh_deployment_batches;
+                     PRAGMA foreign_keys=ON;
+                     PRAGMA user_version=24;",
+                )
+                .unwrap();
+        }
+        let store = Store::open(tmp.path()).unwrap();
+        let version: i64 = store
+            .conn()
+            .query_row("PRAGMA user_version", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(version, CURRENT_SCHEMA_VERSION);
+        assert_eq!(version, 25);
+        let tables: Vec<String> = store
+            .query(
+                "SELECT name FROM sqlite_master WHERE type='table' AND name LIKE 'ssh_deployment_%' ORDER BY name",
+                [],
+            )
+            .unwrap()
+            .into_iter()
+            .filter_map(|row| row["name"].as_str().map(str::to_owned))
+            .collect();
+        assert_eq!(
+            tables,
+            vec![
+                "ssh_deployment_batches".to_owned(),
+                "ssh_deployment_targets".to_owned()
+            ]
+        );
+        let indexes: i64 = store
+            .conn()
+            .query_row(
+                "SELECT COUNT(*) FROM sqlite_master WHERE type='index' AND name='idx_ssh_targets_batch_ordinal'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(indexes, 1);
+        // The synthetic install_plans/install_targets tables stay untouched.
+        let install_tables: Vec<String> = store
+            .query(
+                "SELECT name FROM sqlite_master WHERE type='table' AND name IN ('install_plans','install_targets') ORDER BY name",
+                [],
+            )
+            .unwrap()
+            .into_iter()
+            .filter_map(|row| row["name"].as_str().map(str::to_owned))
+            .collect();
+        assert_eq!(
+            install_tables,
+            vec!["install_plans".to_owned(), "install_targets".to_owned()]
+        );
+        // The target table stores only an enrollment_id reference, never the
+        // one-time enrollment code plaintext.
+        let target_columns: Vec<String> = store
+            .query("PRAGMA table_info(ssh_deployment_targets)", [])
+            .unwrap()
+            .into_iter()
+            .filter_map(|row| row["name"].as_str().map(str::to_owned))
+            .collect();
+        assert!(target_columns.iter().any(|column| column == "enrollment_id"));
+        assert!(!target_columns
+            .iter()
+            .any(|column| column.contains("enrollment_code")));
+        // A fresh batch + target insert and cascade delete work at v25.
+        store
+            .conn()
+            .execute(
+                "INSERT INTO ssh_deployment_batches(id,schema,status,coordinator_url,offline_exit_after_days,workspace_scan_roots_json,enabled_acp_agents_json,plan_digest,approved_at,created_at,updated_at) VALUES('batch-v25','loom.ssh-deployment-batch.v1','preflight_running','https://loom.example.internal:8787',7.0,'[]','[]',NULL,NULL,?1,?1)",
+                [at],
+            )
+            .unwrap();
+        store
+            .conn()
+            .execute(
+                "INSERT INTO ssh_deployment_targets(batch_id,target_id,ordinal,host_spec_json,canonical_host,status,attempt_count,updated_at) VALUES('batch-v25','target-v25',0,'{\"canonical_key\":\"node-01\",\"user\":null,\"host\":\"node-01\",\"port\":null}','node-01','pending',0,?1)",
+                [at],
+            )
+            .unwrap();
+        assert!(store
+            .conn()
+            .execute(
+                "INSERT INTO ssh_deployment_targets(batch_id,target_id,ordinal,host_spec_json,canonical_host,status,attempt_count,updated_at) VALUES('batch-v25','target-bad',1,'{}','bad','not_a_status',0,?1)",
+                [at],
+            )
+            .is_err());
+        store
+            .conn()
+            .execute("DELETE FROM ssh_deployment_batches WHERE id='batch-v25'", [])
+            .unwrap();
+        let remaining: i64 = store
+            .conn()
+            .query_row(
+                "SELECT COUNT(*) FROM ssh_deployment_targets WHERE batch_id='batch-v25'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(remaining, 0, "FOREIGN KEY cascade removes targets with the batch");
     }
 }

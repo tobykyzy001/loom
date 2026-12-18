@@ -102,7 +102,7 @@ watch(() => props.candidates, rows => {
 .candidate-filter { display: flex; gap: 12px; align-items: center; margin: 16px 0 14px; }
 .candidate-filter label { flex-shrink: 0; color: var(--text-secondary, var(--muted)); font-size: 13px; font-weight: 500; }
 .candidate-filter select { min-width: 0; max-width: 240px; padding: 8px 10px; color: var(--text-primary, var(--ink)); background: var(--bg-surface, var(--card)); border: 1px solid var(--border-subtle, var(--line)); border-radius: var(--radius-md, 8px); font-size: 13px; }
-.candidate-card { margin-bottom: 12px; padding: 18px; border-color: var(--border-subtle, var(--line)); border-radius: var(--radius-lg, 12px); }
+.candidate-card { margin-bottom: 12px; padding: var(--card-padding); }
 .candidate-card .memory-item-top { flex-wrap: wrap; gap: 8px; margin-top: 0; margin-bottom: 14px; }
 .scope-tag { max-width: 100%; color: var(--text-secondary, var(--muted)); background: var(--neutral-bg, #f3f4f6); border: 1px solid var(--border-subtle, var(--line)); font-size: 12px; line-height: 1.45; overflow-wrap: anywhere; }
 .candidate-card > p { color: var(--text-primary, var(--ink)); font-size: 14px; line-height: 1.65; overflow-wrap: anywhere; }
@@ -124,7 +124,6 @@ watch(() => props.candidates, rows => {
 @media (max-width: 520px) {
   .candidate-filter { align-items: flex-start; flex-direction: column; gap: 6px; }
   .candidate-filter select { width: 100%; max-width: 100%; }
-  .candidate-card { padding: 16px; }
   .button-row .button { flex: 1 1 auto; }
 }
 </style>

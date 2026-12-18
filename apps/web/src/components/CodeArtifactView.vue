@@ -89,7 +89,7 @@ const view = computed(() => codeArtifactPresentation(props.ticket, props.artifac
   gap: 8px 12px;
   padding: 10px 12px;
   margin-bottom: 12px;
-  border: 1px solid var(--border-subtle);
+  border: 1px solid var(--border-hairline);
   border-radius: var(--radius-md);
   background: var(--bg-subtle);
   font-size: var(--text-xs);
@@ -109,7 +109,7 @@ const view = computed(() => codeArtifactPresentation(props.ticket, props.artifac
   gap: 12px 18px;
   margin: 16px 0;
   padding: 14px;
-  border: 1px solid var(--border-subtle);
+  border: 1px solid var(--border-hairline);
   border-radius: var(--radius-md);
   background: var(--bg-subtle);
 }

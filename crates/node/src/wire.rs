@@ -20,6 +20,8 @@ pub struct Assignment {
     pub grant_digest: String,
     pub grant_version: u64,
     pub kind: String,
+    /// Optional focus path. Required for `read_summary`/`edit_file`/
+    /// `model_descriptor`; an optional hint for `acp_agent_turn`/`acp_agent_edit`.
     pub relative_path: String,
     pub content: Option<String>,
     pub cancel_requested: bool,
@@ -27,6 +29,23 @@ pub struct Assignment {
     pub grant: Grant,
     pub binding_root: std::path::PathBuf,
     pub raw: Value,
+}
+
+/// Optional ACP-only Assignment fields. Absent for the deterministic worker
+/// kinds, in which case every field is `None` and behavior is unchanged.
+#[derive(Clone, Debug)]
+pub struct AcpBudgetEnvelope {
+    pub objective: String,
+    pub budget_policy: loom_protocol::BudgetPolicy,
+    pub usage: loom_protocol::BudgetUsage,
+    pub budget_version: u64,
+    /// SHA-256 verified upstream dispatch input (`loom.dispatch-upstream-input.v1`).
+    pub upstream_input: Option<loom_protocol::DispatchUpstreamInput>,
+}
+
+/// Whether this Assignment kind is routed to the generic ACP driver.
+pub fn is_acp_kind(kind: &str) -> bool {
+    matches!(kind, "acp_agent_turn" | "acp_agent_edit")
 }
 
 #[derive(Clone, Debug)]
@@ -106,18 +125,37 @@ impl Assignment {
         let kind = required(value, "kind")?.to_owned();
         if !matches!(
             kind.as_str(),
-            "read_summary" | "edit_file" | "model_descriptor"
+            "read_summary" | "edit_file" | "model_descriptor" | "acp_agent_turn" | "acp_agent_edit"
         ) {
             bail!("unsupported assignment kind {kind}");
         }
-        let relative_path = required(value, "relative_path")?.to_owned();
-        if kind == "model_descriptor" && relative_path != "model.json" {
-            bail!("model_descriptor only accepts the exact read-only model.json target");
-        }
-        loom_protocol::RelativePath::parse(relative_path.clone())?;
-        if relative_path.len() > 1000 {
-            bail!("relative target is too long");
-        }
+        let acp = is_acp_kind(&kind);
+        let relative_path = if acp {
+            // ACP turns treat `relative_path` as an optional focus hint; when
+            // present it is still validated as a safe relative path.
+            let optional = match value.get("relative_path") {
+                None | Some(Value::Null) => String::new(),
+                Some(Value::String(path)) => path.clone(),
+                _ => bail!("relative_path must be a string or null"),
+            };
+            if !optional.is_empty() {
+                loom_protocol::RelativePath::parse(optional.clone())?;
+                if optional.len() > 1000 {
+                    bail!("relative target is too long");
+                }
+            }
+            optional
+        } else {
+            let path = required(value, "relative_path")?.to_owned();
+            if kind == "model_descriptor" && path != "model.json" {
+                bail!("model_descriptor only accepts the exact read-only model.json target");
+            }
+            loom_protocol::RelativePath::parse(path.clone())?;
+            if path.len() > 1000 {
+                bail!("relative target is too long");
+            }
+            path
+        };
         let content = match value.get("content") {
             None | Some(Value::Null) => None,
             Some(Value::String(content)) if content.len() <= 1_048_576 => Some(content.clone()),
@@ -133,6 +171,9 @@ impl Assignment {
             });
         if kind == "edit_file" && content.is_none() && !direct_trim {
             bail!("edit_file has no content");
+        }
+        if acp && content.is_some() {
+            bail!("an ACP Agent turn does not accept caller-supplied content");
         }
         if kind == "model_descriptor" && content.is_some() {
             bail!("model_descriptor does not accept supplied content");
@@ -183,13 +224,22 @@ impl Assignment {
         if grant.created_at > now + chrono::Duration::minutes(5) {
             bail!("grant issuance is implausibly in the future");
         }
-        let required_permission = if kind == "edit_file" { "write" } else { "read" };
+        let required_permission = if matches!(kind.as_str(), "edit_file" | "acp_agent_edit") {
+            "write"
+        } else {
+            "read"
+        };
         if !grant
             .operations
             .iter()
             .any(|operation| operation == required_permission)
         {
             bail!("grant does not authorize {required_permission}");
+        }
+        if kind == "acp_agent_edit"
+            && !grant.operations.iter().any(|operation| operation == "read")
+        {
+            bail!("acp_agent_edit requires a Grant with both read and write");
         }
         if grant
             .operations
@@ -278,6 +328,58 @@ impl Assignment {
             &json!({"assignment_id":self.id,"lease_id":self.lease_id,"lease_epoch":self.lease_epoch,
             "grant_digest":self.grant_digest,"kind":self.kind,"relative_path":self.relative_path,"content":self.content}),
         )
+    }
+
+    /// Decode the optional ACP budget/context envelope from the original
+    /// Assignment payload. Only valid for `acp_agent_turn`/`acp_agent_edit`.
+    /// A missing or malformed budget fails closed (no unbounded Agent turn).
+    pub fn acp_budget_envelope(&self) -> Result<AcpBudgetEnvelope> {
+        if !is_acp_kind(&self.kind) {
+            bail!("ACP budget envelope requires an ACP Assignment kind");
+        }
+        let raw = &self.raw;
+        let objective = raw["objective"]
+            .as_str()
+            .map(str::trim)
+            .filter(|objective| !objective.is_empty() && objective.len() <= 16_000)
+            .context("ACP Assignment requires a bounded objective")?
+            .to_owned();
+        let policy_value = raw
+            .get("budget_policy")
+            .filter(|value| !value.is_null())
+            .cloned()
+            .context("ACP Assignment requires a budget_policy")?;
+        let budget_policy: loom_protocol::BudgetPolicy =
+            serde_json::from_value(policy_value).context("budget_policy is malformed")?;
+        budget_policy.validate()?;
+        let usage_value = raw
+            .get("usage")
+            .filter(|value| !value.is_null())
+            .context("ACP Assignment requires the current usage snapshot")?;
+        let usage: loom_protocol::BudgetUsage =
+            serde_json::from_value(usage_value.clone()).context("usage is malformed")?;
+        let budget_version = raw["budget_version"]
+            .as_u64()
+            .filter(|version| *version > 0)
+            .context("ACP Assignment requires a positive integer budget_version")?;
+        let upstream_input = match raw.get("upstream_input").filter(|value| !value.is_null()) {
+            Some(value) => {
+                let input: loom_protocol::DispatchUpstreamInput = serde_json::from_value(value.clone())
+                    .context("upstream_input is malformed")?;
+                input
+                    .validate()
+                    .map_err(|error| anyhow::anyhow!("upstream_input failed validation: {error}"))?;
+                Some(input)
+            }
+            None => None,
+        };
+        Ok(AcpBudgetEnvelope {
+            objective,
+            budget_policy,
+            usage,
+            budget_version,
+            upstream_input,
+        })
     }
 
     pub fn envelope(
@@ -549,4 +651,131 @@ pub fn digest_json<T: Serialize + ?Sized>(value: &T) -> String {
 }
 pub fn decode_body<T: DeserializeOwned>(bytes: &[u8]) -> Result<T> {
     serde_json::from_slice(bytes).context("decode coordinator response")
+}
+
+/// Test-only constructors for decoded Assignments. Kept compiled in normal
+/// builds so integration tests can reuse the exact same decoding path.
+pub mod tests_support {
+    use super::*;
+
+    /// Build a grant digest over the exact v1 grant shape the controller uses.
+    pub fn grant_digest(grant: &Value) -> String {
+        let operations = if grant["operations"]
+            .as_array()
+            .is_some_and(|ops| ops.iter().any(|op| op == "read") && ops.iter().any(|op| op == "write"))
+        {
+            json!(["read", "write"])
+        } else {
+            grant["operations"].clone()
+        };
+        digest_json(&json!({
+            "id": grant["id"],
+            "project_id": grant["project_id"],
+            "node_id": grant["node_id"],
+            "worker_id": grant["worker_id"],
+            "installation_id": grant["installation_id"],
+            "binding": digest_json(&json!({
+                "project_id": grant["project_id"],
+                "node_id": grant["node_id"],
+                "installation_id": grant["installation_id"],
+                "worker_id": grant["worker_id"],
+                "root_scope": grant["project_root"],
+            })),
+            "operations": operations,
+            "version": grant["version"],
+        }))
+    }
+
+    /// Rebind a raw test Assignment to the exact authenticated node identity
+    /// and the grant digest that identity's Grant produces. Only for test
+    /// fixtures; production Assignments come from the signed controller.
+    pub fn bind_test_assignment_to_identity(raw: &mut Value, node_id: &str, installation_id: &str) {
+        raw["node_id"] = json!(node_id);
+        raw["installation_id"] = json!(installation_id);
+        for target in ["grant", "resource", "grants"] {
+            if let Some(array) = raw[target].as_array_mut() {
+                for entry in array {
+                    entry["node_id"] = json!(node_id);
+                    entry["installation_id"] = json!(installation_id);
+                }
+            } else if raw[target].is_object() {
+                raw[target]["node_id"] = json!(node_id);
+                raw[target]["installation_id"] = json!(installation_id);
+            }
+        }
+        if raw["grants"].is_array() {
+            raw["grants"] = json!([raw["grant"].clone()]);
+        }
+        let digest = grant_digest(&raw["grant"]);
+        raw["grant_digest"] = json!(digest);
+        raw["grant"]["digest"] = json!(digest);
+        if raw["grants"].is_array() {
+            raw["grants"] = json!([raw["grant"].clone()]);
+        }
+    }
+
+    /// Build the raw Assignment value for an ACP turn against `root`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn acp_assignment_raw(
+        id: &str,
+        ticket_id: &str,
+        kind: &str,
+        worker_id: &str,
+        root: &std::path::Path,
+        operations: &[&str],
+        relative_path: Option<&str>,
+        objective: &str,
+    ) -> Value {
+        let node_id = "a".repeat(64);
+        let binding = json!({
+            "project_id":"project_alpha","node_id":node_id,
+            "installation_id":"installation-one","worker_id":worker_id,"root_scope":root,
+        });
+        let mut grant = json!({
+            "id":"grant_1","project_id":"project_alpha","node_id":node_id,
+            "installation_id":"installation-one","worker_id":worker_id,
+            "operations":operations,"version":1,"project_root":root,
+        });
+        let digest = grant_digest(&grant);
+        let resource = binding.clone();
+        grant["digest"] = json!(digest);
+        grant["project_binding_id"] = json!("binding_1");
+        grant["created_at"] = json!(chrono::Utc::now().to_rfc3339());
+        grant["revoked_at"] = json!(null);
+        json!({
+            "id":id,"assignment_id":id,"ticket_id":ticket_id,"project_id":"project_alpha",
+            "node_id":node_id,"installation_id":"installation-one","worker_id":worker_id,
+            "attempt":1,"lease_id":"lease_1","lease_epoch":1,
+            "lease_expires_at":(chrono::Utc::now()+chrono::Duration::seconds(120)).to_rfc3339(),
+            "grant_digest":digest,"grant_version":1,"kind":kind,
+            "relative_path":relative_path,
+            "content":null,"cancel_requested":false,"status":"running",
+            "protocol":"loom.node.v1","purpose":"execute","grant_status":true,
+            "objective":objective,
+            "budget_policy":{"max_tool_turns":8,"max_tokens_per_ticket":4096,"max_cost_per_ticket":"0.50"},
+            "usage":{"tokens":0,"input_tokens":0,"output_tokens":0,"tool_turns":0,"retries":0,"cost_usd":"0.000000","cost_source":"estimated"},
+            "budget_version":1,
+            "grant":grant,"resource":resource,
+            "grants":[grant],
+        })
+    }
+
+    #[test]
+    fn test_acp_assignment_raw_decodes() {
+        let raw = acp_assignment_raw("asg","tkt","acp_agent_turn","acp-dsh",std::path::Path::new("/tmp"),&["read"],None,"obj");
+        let a = decode_acp_for_test(raw);
+        assert_eq!(a.kind, "acp_agent_turn");
+    }
+
+    /// Decode a raw value as an ACP Assignment bound to `root` (or the raw root).
+    pub fn decode_acp_for_test(raw: Value) -> Assignment {
+        let root = raw["grant"]["project_root"]
+            .as_str()
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(|| std::path::PathBuf::from("/tmp"));
+        let node_id = raw["node_id"].as_str().unwrap_or_default().to_owned();
+        let installation_id = raw["installation_id"].as_str().unwrap_or_default().to_owned();
+        Assignment::decode(&raw, &node_id, &installation_id, &root, chrono::Utc::now())
+            .expect("test ACP assignment decodes")
+    }
 }

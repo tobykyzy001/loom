@@ -1,4 +1,4 @@
-import type { ApiErrorBody, ArtifactContent, ArtifactRef, AuditEntry, Bootstrap, BudgetExceededReason, BudgetPolicy, Effect, Grant, LoomNode, Memory, Message, Preferences, Project, ProjectInventory, Report, SourceEvent, SourceRegistration, SourceThread, SourceTicketReceipt, SourceWorkDraft, SourceWorkSpec, Ticket, TicketUsage } from './types'
+import type { AgentSkill, ApiErrorBody, ArtifactContent, ArtifactRef, AuditEntry, Bootstrap, BudgetExceededReason, BudgetPolicy, Effect, Grant, LoomNode, Memory, MemoryCategory, MemorySuggestion, Message, Preferences, Project, ProjectInventory, Report, SourceEvent, SourceRegistration, SourceThread, SourceTicketReceipt, SourceWorkDraft, SourceWorkSpec, Ticket, TicketUsage } from './types'
 import { budgetPolicyDraftFrom, budgetPolicyError, defaultBudgetPolicyDraft } from '../lib/budgetPolicy'
 
 export function listOf<T>(value: unknown, keys: string[]): T[] {
@@ -65,7 +65,77 @@ export const projectsFrom = (value: unknown) => listOf<Project>(value, ['project
   return project
 })
 export const grantsFrom = (value: unknown) => listOf<Grant>(value, ['grants'])
-export const memoriesFrom = (value: unknown) => listOf<Memory>(value, ['memories'])
+const MEMORY_CATEGORIES: MemoryCategory[] = ['preference', 'fact', 'project_rule', 'workflow']
+function memoryCategoryFrom(value: unknown): MemoryCategory {
+  return typeof value === 'string' && (MEMORY_CATEGORIES as string[]).includes(value) ? value as MemoryCategory : 'preference'
+}
+function stringListFrom(value: unknown): string[] {
+  return Array.isArray(value) ? value.filter((item): item is string => typeof item === 'string') : []
+}
+/** Public Memory rows always expose bounded tags and a boolean enabled flag. */
+export function memoryFrom(value: unknown): Memory {
+  const source = value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {}
+  return {
+    id: typeof source.id === 'string' ? source.id : '',
+    project_id: typeof source.project_id === 'string' ? source.project_id : null,
+    content: typeof source.content === 'string' ? source.content : '',
+    scope: typeof source.scope === 'string' ? source.scope : 'project',
+    category: memoryCategoryFrom(source.category),
+    title: typeof source.title === 'string' ? source.title : '',
+    tags: stringListFrom(source.tags),
+    enabled: source.enabled !== false,
+    last_used_at: typeof source.last_used_at === 'string' ? source.last_used_at : null,
+    version: typeof source.version === 'number' ? source.version : undefined,
+    created_at: typeof source.created_at === 'string' ? source.created_at : undefined,
+    updated_at: typeof source.updated_at === 'string' ? source.updated_at : undefined,
+    source_ticket_id: typeof source.source_ticket_id === 'string' ? source.source_ticket_id : null,
+  }
+}
+export const memoriesFrom = (value: unknown) => listOf<unknown>(value, ['memories']).map(memoryFrom)
+/** Public MemorySuggestion rows from GET /memory-suggestions or a Conversation detail. */
+export function memorySuggestionFrom(value: unknown): MemorySuggestion {
+  const source = value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {}
+  const status = typeof source.status === 'string' ? source.status : 'pending'
+  return {
+    id: typeof source.id === 'string' ? source.id : '',
+    conversation_id: typeof source.conversation_id === 'string' ? source.conversation_id : '',
+    turn_id: typeof source.turn_id === 'string' ? source.turn_id : '',
+    scope: typeof source.scope === 'string' ? source.scope : 'user',
+    project_id: typeof source.project_id === 'string' ? source.project_id : null,
+    category: memoryCategoryFrom(source.category),
+    title: typeof source.title === 'string' ? source.title : '',
+    content: typeof source.content === 'string' ? source.content : '',
+    tags: stringListFrom(source.tags),
+    reason: typeof source.reason === 'string' ? source.reason : '',
+    status,
+    memory_id: typeof source.memory_id === 'string' ? source.memory_id : null,
+    created_at: typeof source.created_at === 'string' ? source.created_at : undefined,
+    updated_at: typeof source.updated_at === 'string' ? source.updated_at : undefined,
+  }
+}
+export const memorySuggestionsFrom = (value: unknown) => listOf<unknown>(value, ['suggestions', 'memory_suggestions']).map(memorySuggestionFrom)
+
+/** Public Playbook Skill rows from GET /agent-skills (or a create/update receipt). */
+export function agentSkillFrom(value: unknown): AgentSkill {
+  const source = value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {}
+  return {
+    id: typeof source.id === 'string' ? source.id : '',
+    slug: typeof source.slug === 'string' ? source.slug : '',
+    name: typeof source.name === 'string' ? source.name : '',
+    description: typeof source.description === 'string' ? source.description : '',
+    instructions: typeof source.instructions === 'string' ? source.instructions : '',
+    scope: typeof source.scope === 'string' ? source.scope : 'user',
+    project_id: typeof source.project_id === 'string' ? source.project_id : null,
+    enabled: source.enabled !== false,
+    version: typeof source.version === 'number' ? source.version : undefined,
+    last_used_at: typeof source.last_used_at === 'string' ? source.last_used_at : null,
+    created_at: typeof source.created_at === 'string' ? source.created_at : undefined,
+    updated_at: typeof source.updated_at === 'string' ? source.updated_at : undefined,
+    skill_md: typeof source.skill_md === 'string' ? source.skill_md : undefined,
+  }
+}
+export const agentSkillsFrom = (value: unknown) => listOf<unknown>(value, ['skills']).map(agentSkillFrom)
+
 export const auditFrom = (value: unknown) => listOf<AuditEntry>(value, ['audit', 'entries'])
 export const nodesFrom = (value: unknown) => listOf<LoomNode>(value, ['nodes']).map(nodeFrom)
 export const ticketsFrom = (value: unknown) => listOf<Ticket>(value, ['tickets']).map(ticketFrom)

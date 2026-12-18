@@ -1,0 +1,21 @@
+{
+  "name": "@loom/node-gemini",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Loom outbound Gemini text worker with verified dispatch inputs and bounded API/CLI execution.",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.js",
+    "./dispatch-input": "./src/dispatch-input.js",
+    "./api": "./src/gemini-api-executor.js",
+    "./cli": "./src/gemini-cli-executor.js",
+    "./model": "./src/model.js"
+  },
+  "bin": { "loom-gemini-node": "./bin/loom-gemini-node.js" },
+  "engines": { "node": ">=22.0.0" },
+  "scripts": {
+    "test": "node --test --test-timeout=10000 test/*.test.js",
+    "check": "node --check src/index.js && node --check src/gemini-api-executor.js && node --check src/gemini-cli-executor.js && node --check bin/loom-gemini-node.js"
+  },
+  "dependencies": { "@loom/node-client": "workspace:*" }
+}

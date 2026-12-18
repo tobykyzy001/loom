@@ -1,6 +1,6 @@
 import { reactive } from 'vue'
 import { ApiError, LoomClient } from '../api/client'
-import type { ArtifactContent, AuditEntry, Bootstrap, Grant, InstallPlan, InstallPlanPolicy, ModelInventoryData, LoomNode, Memory, Page, Preferences, Project, SkillWorkspaceData, SourceTicketReceipt, Ticket } from '../api/types'
+import type { AgentSkill, ArtifactContent, AuditEntry, Bootstrap, Grant, InstallPlan, InstallPlanPolicy, ModelInventoryData, LoomNode, Memory, MemorySuggestion, Page, Preferences, Project, SkillWorkspaceData, SourceTicketReceipt, SshBinaryCandidate, SshDeploymentBatch, SshDeploymentPolicy, Ticket } from '../api/types'
 import type { PlanDraft } from '../api/plans'
 import { PAGE_KEY, TICKET_KEY, TOKEN_KEY, cachedExpanded, localRead, localWrite } from '../lib/storage'
 
@@ -8,6 +8,11 @@ export interface WorkspaceState {
   page: Page
   installPlans: InstallPlan[]
   installPlanPolicy: InstallPlanPolicy | null
+  /** Real batch SSH deployment batches (separate from synthetic install plans). */
+  sshDeploymentBatches: SshDeploymentBatch[]
+  sshDeploymentPolicy: SshDeploymentPolicy | null
+  sshDeploymentBinaries: SshBinaryCandidate[]
+  sshDeploymentSelectedBatchId: string | null
   modelInventory: ModelInventoryData | null
   expanded: boolean
   selectedTicketId: string | null
@@ -17,12 +22,19 @@ export interface WorkspaceState {
   tickets: Ticket[]
   nodes: LoomNode[]
   memories: Memory[]
+  /** Model-proposed durable Memory suggestions awaiting explicit confirmation. */
+  memorySuggestions: MemorySuggestion[]
   candidateMemories: unknown
   grants: Grant[]
   audit: AuditEntry[]
   artifacts: Record<string, ArtifactContent>
   preferences: Preferences
   skillData: SkillWorkspaceData | null
+  /** Reusable Playbook Skills (agent_skills). Guidance only, never a Grant. */
+  agentSkills: AgentSkill[]
+  /** One-shot `/<slug>` request from the Skill Library "在对话中使用" button;
+   * consumed by ConversationThread and cleared immediately. */
+  pendingSkillPin: string | null
   connected: boolean | null
   credentialState: 'unknown' | 'checking' | 'valid' | 'required'
   busy: Record<string, boolean>
@@ -40,8 +52,8 @@ export const state = reactive<WorkspaceState>({
   page: pages.includes(savedPage) ? savedPage : 'conversation',
   expanded: cachedExpanded(),
   selectedTicketId: localRead(TICKET_KEY),
-  ticket: null, bootstrap: null, projects: [], tickets: [], nodes: [], memories: [], candidateMemories: null, grants: [], audit: [], artifacts: {}, skillData: null,
-  installPlans: [], installPlanPolicy: null, modelInventory: null,
+  ticket: null, bootstrap: null, projects: [], tickets: [], nodes: [], memories: [], memorySuggestions: [], candidateMemories: null, grants: [], audit: [], artifacts: {}, skillData: null, agentSkills: [], pendingSkillPin: null,
+  installPlans: [], installPlanPolicy: null, sshDeploymentBatches: [], sshDeploymentPolicy: null, sshDeploymentBinaries: [], sshDeploymentSelectedBatchId: null, modelInventory: null,
   preferences: { expanded: cachedExpanded(), sender_filter: null }, connected: null, credentialState: 'unknown', busy: {}, errors: {}, sourceTicketToOpen: null, sourceTicketReceipt: null, planDraft: null,
 })
 let credentialEpoch = 0
@@ -61,7 +73,7 @@ export function rethrowCredentialFailure(error: unknown): void {
   if (error instanceof ApiError && (error.status === 401 || error.code === 'credential_epoch_changed')) throw error
 }
 
-const writesNeedingCredentials = new Set(['project', 'composer', 'source-write', 'conversation-write', 'dispatch-write', 'ticket-write', 'grant-write', 'node-write', 'memory-write', 'binding-write', 'skill-write', 'plan-write', 'enrollment', 'capability-evaluate'])
+const writesNeedingCredentials = new Set(['project', 'composer', 'source-write', 'conversation-write', 'dispatch-write', 'ticket-write', 'grant-write', 'node-write', 'memory-write', 'binding-write', 'skill-write', 'workspace-adopt', 'plan-write', 'ssh-deploy-write', 'enrollment', 'capability-evaluate', 'llm-write', 'llm-test'])
 
 function writeNeedsCredentials(key: string): boolean {
   // A preference read must still run against the authenticated server even when

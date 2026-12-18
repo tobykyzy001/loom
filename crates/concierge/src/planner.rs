@@ -589,6 +589,8 @@ fn inspect_worker(
             crate::inventory::Capability::ReadSummary => TicketKind::ReadSummary,
             crate::inventory::Capability::EditFile => TicketKind::EditFile,
             crate::inventory::Capability::ModelDescriptor => TicketKind::ModelDescriptor,
+            crate::inventory::Capability::AcpAgentTurn => TicketKind::AcpAgentTurn,
+            crate::inventory::Capability::AcpAgentEdit => TicketKind::AcpAgentEdit,
         })
         .collect::<Vec<_>>();
     if !capabilities.contains(&kind) {

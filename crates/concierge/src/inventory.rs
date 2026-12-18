@@ -5,6 +5,12 @@
 use crate::store::Store;
 use anyhow::Result;
 use chrono::{DateTime, Utc};
+use loom_protocol::{
+    validate_workspace_absolute_path, DetectedAcpAgentWire, DiscoveredWorkspaceSource,
+    DiscoveredWorkspaceStatus, DiscoveredWorkspaceWire, DISCOVERED_WORKSPACE_SCHEMA,
+    MAX_DETECTED_ACP_AGENTS, MAX_DISCOVERED_WORKSPACES, MAX_WORKSPACE_MARKERS,
+    MAX_WORKSPACE_NAME_CHARS, WORKSPACE_MARKER_ALLOWLIST,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -137,6 +143,10 @@ pub enum Capability {
     ReadSummary,
     EditFile,
     ModelDescriptor,
+    /// Read-only turn executed by a generic ACP v1 Agent Worker (`acp:*`).
+    AcpAgentTurn,
+    /// Read/write turn executed by a generic ACP v1 Agent Worker (`acp:*`).
+    AcpAgentEdit,
 }
 impl Capability {
     pub fn parse(value: &str) -> Option<Self> {
@@ -144,6 +154,8 @@ impl Capability {
             "read_summary" | "file:read_summary" => Some(Self::ReadSummary),
             "edit_file" | "file:edit_file" => Some(Self::EditFile),
             "model_descriptor" | "file:model_descriptor" => Some(Self::ModelDescriptor),
+            "acp_agent_turn" | "file:acp_agent_turn" => Some(Self::AcpAgentTurn),
+            "acp_agent_edit" | "file:acp_agent_edit" => Some(Self::AcpAgentEdit),
             _ => None,
         }
     }
@@ -152,12 +164,14 @@ impl Capability {
             Self::ReadSummary => "read_summary",
             Self::ModelDescriptor => "model_descriptor",
             Self::EditFile => "edit_file",
+            Self::AcpAgentTurn => "acp_agent_turn",
+            Self::AcpAgentEdit => "acp_agent_edit",
         }
     }
     fn operation(self) -> &'static str {
         match self {
-            Self::ReadSummary | Self::ModelDescriptor => "read",
-            Self::EditFile => "write",
+            Self::ReadSummary | Self::ModelDescriptor | Self::AcpAgentTurn => "read",
+            Self::EditFile | Self::AcpAgentEdit => "write",
         }
     }
 }
@@ -175,6 +189,18 @@ pub struct InventoryIssue {
     pub resource: String,
     pub confidence: FactConfidence,
 }
+/// One bounded, host-reported ACP Agent discovery fact. The host's executable
+/// location is never echoed; only the short public agent key, harness kind and
+/// whether the operator enabled a Worker for it are projected.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DetectedAgentView {
+    pub agent_key: String,
+    pub harness_kind: String,
+    pub binary_found: bool,
+    #[serde(default)]
+    pub enabled_worker_id: Option<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NodeView {
     pub schema: String,
@@ -190,6 +216,10 @@ pub struct NodeView {
     pub permission_boundary: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub hardware_probe: Option<HardwareProbeView>,
+    #[serde(default)]
+    pub discovered_workspaces: Vec<DiscoveredWorkspaceView>,
+    #[serde(default)]
+    pub detected_agents: Vec<DetectedAgentView>,
 }
 
 /// Absence of a record means "not registered at this coordinator", not proof
@@ -212,7 +242,310 @@ pub fn never_installed(identity: InstallationIdentity) -> NodeView {
         )],
         permission_boundary: DISCOVERY_BOUNDARY.to_owned(),
         hardware_probe: None,
+        discovered_workspaces: Vec::new(),
+        detected_agents: Vec::new(),
     }
+}
+
+/// Fixed permission-boundary marker carried by every discovered workspace.
+/// It documents that seeing a workspace never grants access to it.
+pub const WORKSPACE_DISCOVERY_BOUNDARY: &str = "discovery_only_not_grant";
+
+/// One host-reported, read-only candidate workspace as projected to an
+/// authenticated Owner. `managed_project_id`, `bound_worker_ids` and
+/// `has_active_grant` are computed live from the Concierge store; the node's
+/// own claim is never trusted.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DiscoveredWorkspaceView {
+    pub workspace_id: String,
+    pub name: String,
+    pub canonical_path: String,
+    pub source: DiscoveredWorkspaceSource,
+    pub status: DiscoveredWorkspaceStatus,
+    pub freshness: Freshness,
+    #[serde(default)]
+    pub markers: Vec<String>,
+    pub git_detected: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host_workspace_key: Option<String>,
+    pub observed_at: Option<DateTime<Utc>>,
+    pub managed_project_id: Option<String>,
+    pub bound_worker_ids: Vec<String>,
+    pub has_active_grant: bool,
+    pub permission_boundary: String,
+}
+
+/// Authoritative workspace id derived from the exact installation and the
+/// normalized canonical path, so two hosts sharing a path never collide and
+/// the same path stays stable across heartbeats.
+pub fn compute_workspace_id(node_id: &str, installation_id: &str, canonical_path: &str) -> String {
+    use sha2::{Digest, Sha256};
+    let mut digest = Sha256::new();
+    digest.update(DISCOVERED_WORKSPACE_SCHEMA.as_bytes());
+    digest.update([0_u8]);
+    digest.update(node_id.as_bytes());
+    digest.update([0_u8]);
+    digest.update(installation_id.as_bytes());
+    digest.update([0_u8]);
+    digest.update(canonical_path.as_bytes());
+    let hex = digest
+        .finalize()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect::<String>();
+    format!("ws_{}", &hex[..24])
+}
+
+const SECRET_NAME_SHAPES: [&str; 7] = [
+    "authorization",
+    "bearer",
+    "api_key",
+    "apikey",
+    "token",
+    "secret",
+    "password",
+];
+
+fn safe_workspace_name(value: &str) -> Option<String> {
+    let trimmed = value.trim();
+    if trimmed.is_empty()
+        || trimmed.chars().count() > MAX_WORKSPACE_NAME_CHARS
+        || trimmed.chars().any(char::is_control)
+        || trimmed.contains('/')
+        || trimmed.contains('\\')
+        || trimmed.contains("..")
+    {
+        return None;
+    }
+    let lower = trimmed.to_lowercase();
+    if SECRET_NAME_SHAPES.iter().any(|shape| lower.contains(shape)) {
+        return None;
+    }
+    Some(trimmed.to_owned())
+}
+
+fn fallback_workspace_name(canonical_path: &str) -> String {
+    let basename = canonical_path
+        .rsplit(['/', '\\'])
+        .find(|segment| !segment.is_empty())
+        .unwrap_or_default();
+    safe_workspace_name(basename)
+        .map(|name| name.chars().take(MAX_WORKSPACE_NAME_CHARS).collect())
+        .unwrap_or_else(|| "workspace".to_owned())
+}
+
+/// Zero-trust normalization of a node-reported `discovered_workspaces` array.
+///
+/// The coordinator never calls `std::fs::canonicalize` here: a remote host
+/// path does not exist on this filesystem. Only pure lexical validation,
+/// bounded projection, authoritative id derivation and dedupe happen. A single
+/// malformed entry is skipped with an `InventoryIssue`; it never rejects the
+/// whole heartbeat and its raw fields are never echoed publicly.
+pub fn normalize_discovered_workspaces(
+    node_id: &str,
+    installation_id: &str,
+    raw: Option<&Value>,
+    freshness: Freshness,
+) -> (Vec<DiscoveredWorkspaceView>, Vec<InventoryIssue>) {
+    let mut issues = Vec::new();
+    let Some(entries) = raw.and_then(Value::as_array) else {
+        return (Vec::new(), issues);
+    };
+    if entries.len() > MAX_DISCOVERED_WORKSPACES {
+        issues.push(issue(
+            "too_many_discovered_workspaces",
+            "discovered_workspaces",
+            FactConfidence::Error,
+        ));
+    }
+    let mut seen = std::collections::BTreeSet::new();
+    let mut workspaces = Vec::new();
+    for entry in entries.iter().take(MAX_DISCOVERED_WORKSPACES) {
+        let Some(wire) = serde_json::from_value::<DiscoveredWorkspaceWire>(entry.clone()).ok()
+        else {
+            issues.push(issue(
+                "invalid_discovered_workspace",
+                "discovered_workspaces",
+                FactConfidence::Error,
+            ));
+            continue;
+        };
+        let Ok(canonical_path) = validate_workspace_absolute_path(&wire.canonical_path) else {
+            issues.push(issue(
+                "invalid_discovered_workspace",
+                "discovered_workspaces",
+                FactConfidence::Error,
+            ));
+            continue;
+        };
+        if !seen.insert(canonical_path.clone()) {
+            continue;
+        }
+        let workspace_id = compute_workspace_id(node_id, installation_id, &canonical_path);
+        let name = safe_workspace_name(&wire.name).unwrap_or_else(|| fallback_workspace_name(&canonical_path));
+        let mut markers = Vec::new();
+        for marker in wire.markers {
+            if markers.len() >= MAX_WORKSPACE_MARKERS {
+                break;
+            }
+            if WORKSPACE_MARKER_ALLOWLIST.contains(&marker.as_str()) && !markers.contains(&marker) {
+                markers.push(marker);
+            }
+        }
+        let observed_at = wire.observed_at.as_deref().and_then(|value| {
+            DateTime::parse_from_rfc3339(value)
+                .ok()
+                .map(|value| value.with_timezone(&Utc))
+        });
+        let host_workspace_key = wire
+            .host_workspace_key
+            .filter(|key| !key.is_empty() && key.len() <= 128 && !key.chars().any(char::is_control));
+        workspaces.push(DiscoveredWorkspaceView {
+            workspace_id,
+            name,
+            canonical_path,
+            source: wire.source,
+            status: wire.status,
+            freshness: if freshness == Freshness::Fresh {
+                Freshness::Fresh
+            } else {
+                Freshness::Stale
+            },
+            markers,
+            git_detected: wire.git_detected,
+            host_workspace_key,
+            observed_at,
+            managed_project_id: None,
+            bound_worker_ids: Vec::new(),
+            has_active_grant: false,
+            permission_boundary: WORKSPACE_DISCOVERY_BOUNDARY.to_owned(),
+        });
+    }
+    (workspaces, issues)
+}
+
+/// Zero-trust, bounded normalization of a node-reported `detected_agents`
+/// array. Only the fixed public vocabulary is projected: the agent key, its
+/// `acp:*` harness kind, whether an executable was observed and the enabled
+/// Worker id. Any local executable path or unknown field is dropped.
+pub fn normalize_detected_agents(
+    raw: Option<&Value>,
+) -> (Vec<DetectedAgentView>, Vec<InventoryIssue>) {
+    let mut issues = Vec::new();
+    let Some(entries) = raw.and_then(Value::as_array) else {
+        if raw.is_some() && !raw.is_some_and(Value::is_null) {
+            issues.push(issue(
+                "invalid_detected_agents",
+                "detected_agents",
+                FactConfidence::Error,
+            ));
+        }
+        return (Vec::new(), issues);
+    };
+    if entries.len() > MAX_DETECTED_ACP_AGENTS {
+        issues.push(issue(
+            "too_many_detected_agents",
+            "detected_agents",
+            FactConfidence::Error,
+        ));
+    }
+    let mut seen = std::collections::BTreeSet::new();
+    let mut agents = Vec::new();
+    for entry in entries.iter().take(MAX_DETECTED_ACP_AGENTS) {
+        let Ok(wire) = serde_json::from_value::<DetectedAcpAgentWire>(entry.clone()) else {
+            issues.push(issue(
+                "invalid_detected_agent",
+                "detected_agents",
+                FactConfidence::Error,
+            ));
+            continue;
+        };
+        if wire.validate().is_err() {
+            issues.push(issue(
+                "invalid_detected_agent",
+                "detected_agents",
+                FactConfidence::Error,
+            ));
+            continue;
+        }
+        if !seen.insert(wire.agent_key.clone()) {
+            continue;
+        }
+        agents.push(DetectedAgentView {
+            agent_key: wire.agent_key,
+            harness_kind: wire.harness_kind,
+            binary_found: wire.binary_found,
+            enabled_worker_id: wire.enabled_worker_id,
+        });
+    }
+    (agents, issues)
+}
+
+/// The single authoritative predicate: does this exact node installation
+/// currently declare `expected_root` as the root of `project_id`?
+///
+/// Either the legacy `inventory.project_roots[project_id] == expected_root`
+/// declaration, or a normalized `inventory.discovered_workspaces` entry with
+/// the same canonical path and `status == ok`. A `missing_dir` entry is never
+/// a valid declaration.
+pub fn node_declares_project_root(
+    node_id: &str,
+    installation_id: &str,
+    inventory: &Value,
+    project_id: &str,
+    expected_root: &str,
+) -> bool {
+    if project_id.is_empty() || project_id.len() > 160 || expected_root.is_empty() {
+        return false;
+    }
+    let Ok(normalized_root) = validate_workspace_absolute_path(expected_root) else {
+        return false;
+    };
+    if inventory["project_roots"]
+        .get(project_id)
+        .and_then(Value::as_str)
+        == Some(expected_root)
+    {
+        return true;
+    }
+    let (workspaces, _) = normalize_discovered_workspaces(
+        node_id,
+        installation_id,
+        inventory.get("discovered_workspaces"),
+        Freshness::Unknown,
+    );
+    workspaces.iter().any(|entry| {
+        entry.status == DiscoveredWorkspaceStatus::Ok && entry.canonical_path == normalized_root
+    })
+}
+
+/// Projects adopted from this exact installation's discovered workspaces that
+/// the live inventory still declares as `status == ok` roots. Used to complete
+/// `project_roots` for the capability snapshot without trusting an unadopted
+/// candidate workspace.
+pub fn adopted_project_roots(
+    store: &Store,
+    node_id: &str,
+    installation_id: &str,
+    inventory: &Value,
+) -> Result<BTreeMap<String, String>> {
+    let projects = store.query(
+        "SELECT id,root FROM projects WHERE origin_node_id=?1 AND COALESCE(origin_installation_id,'')=?2 ORDER BY id",
+        [node_id, installation_id],
+    )?;
+    let mut roots = BTreeMap::new();
+    for project in projects {
+        let Some(project_id) = project["id"].as_str() else {
+            continue;
+        };
+        let Some(root) = project["root"].as_str() else {
+            continue;
+        };
+        if node_declares_project_root(node_id, installation_id, inventory, project_id, root) {
+            roots.insert(project_id.to_owned(), root.to_owned());
+        }
+    }
+    Ok(roots)
 }
 
 /// Both direct reads and placement use this exact heartbeat age calculation.
@@ -249,6 +582,7 @@ fn effect_capability(value: &str) -> Option<Capability> {
     match value {
         "file.read_summary" | "file.read" => Some(Capability::ReadSummary),
         "file.replace" | "file.write" => Some(Capability::EditFile),
+        "acp.write" => Some(Capability::AcpAgentEdit),
         _ => None,
     }
 }
@@ -639,6 +973,17 @@ pub fn node_view(
             facts: Vec::new(),
         });
     }
+    let (discovered_workspaces, mut workspace_issues) = normalize_discovered_workspaces(
+        &identity.node_id,
+        &identity.installation_id,
+        node["inventory"].get("discovered_workspaces"),
+        freshness,
+    );
+    issues.append(&mut workspace_issues);
+    let (detected_agents, mut agent_issues) = normalize_detected_agents(
+        node["inventory"].get("detected_agents"),
+    );
+    issues.append(&mut agent_issues);
     let node_facts = hardware_facts(
         node["inventory"].get("hardware"),
         last_heartbeat,
@@ -708,6 +1053,8 @@ pub fn node_view(
         issues,
         permission_boundary: DISCOVERY_BOUNDARY.to_owned(),
         hardware_probe: None,
+        discovered_workspaces,
+        detected_agents,
     }
 }
 
@@ -730,6 +1077,9 @@ pub(crate) fn trusted_node_view(
         &identity.installation_id,
     )?
     else {
+        // No trusted hardware probe exists; the discovered-workspace live
+        // links are still computed from the Concierge store.
+        enrich_discovered_workspaces(store, identity, &mut view)?;
         return Ok(view);
     };
     view.facts
@@ -764,7 +1114,90 @@ pub(crate) fn trusted_node_view(
     if view.issues.is_empty() && view.reachability == Reachability::Online {
         view.health = NodeHealth::Available;
     }
+    enrich_discovered_workspaces(store, identity, &mut view)?;
     Ok(view)
+}
+
+/// Attach live Concierge-managed state (project, bindings, active Grant) to
+/// each current installation's discovered workspace. The node's own claim is
+/// never trusted for this; an absent record is simply unmanaged.
+fn enrich_discovered_workspaces(
+    store: &Store,
+    identity: &InstallationIdentity,
+    view: &mut NodeView,
+) -> Result<()> {
+    if view.presence != InstallationState::Installed {
+        return Ok(());
+    }
+    let projects = store.query(
+        "SELECT id,name,root,origin_node_id,origin_installation_id FROM projects ORDER BY id",
+        [],
+    )?;
+    let projects = projects
+        .into_iter()
+        .filter(|project| {
+            match project["origin_node_id"].as_str() {
+                Some(node) => node == identity.node_id,
+                None => true,
+            }
+        })
+        .collect::<Vec<_>>();
+    if projects.is_empty() {
+        return Ok(());
+    }
+    let bindings = store.query(
+        "SELECT project_id,worker_id,root_scope FROM project_bindings WHERE revoked_at IS NULL AND node_id=?1 AND installation_id=?2 ORDER BY worker_id,id",
+        [identity.node_id.as_str(), identity.installation_id.as_str()],
+    )?;
+    let grants = store.query(
+        "SELECT id,project_id,node_id,installation_id,worker_id,operations FROM grants WHERE revoked_at IS NULL AND project_id IN (SELECT id FROM projects) ORDER BY created_at,id",
+        [],
+    )?;
+    for workspace in &mut view.discovered_workspaces {
+        let managed = projects.iter().find(|project| {
+            let root = project["root"].as_str().unwrap_or_default();
+            if root != workspace.canonical_path {
+                return false;
+            }
+            let origin_node = project["origin_node_id"].as_str();
+            let origin_installation = project["origin_installation_id"].as_str();
+            match origin_node {
+                Some(node) => {
+                    node == identity.node_id
+                        && origin_installation.unwrap_or_default() == identity.installation_id
+                }
+                None => bindings.iter().any(|binding| {
+                    binding["root_scope"].as_str() == Some(root)
+                        && binding["project_id"] == project["id"]
+                }),
+            }
+        });
+        let Some(project) = managed else {
+            continue;
+        };
+        let project_id = project["id"].as_str().unwrap_or_default().to_owned();
+        workspace.managed_project_id = Some(project_id.clone());
+        let mut workers = bindings
+            .iter()
+            .filter(|binding| {
+                binding["project_id"].as_str() == Some(project_id.as_str())
+                    && binding["root_scope"].as_str() == Some(workspace.canonical_path.as_str())
+            })
+            .filter_map(|binding| binding["worker_id"].as_str().map(str::to_owned))
+            .collect::<Vec<_>>();
+        workers.sort();
+        workers.dedup();
+        workspace.bound_worker_ids = workers;
+        workspace.has_active_grant = grants.iter().any(|grant| {
+            grant["project_id"].as_str() == Some(project_id.as_str())
+                && grant["node_id"].as_str() == Some(identity.node_id.as_str())
+                && grant["installation_id"].as_str() == Some(identity.installation_id.as_str())
+                && grant["operations"]
+                    .as_array()
+                    .is_some_and(|operations| !operations.is_empty())
+        });
+    }
+    Ok(())
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1056,11 +1489,20 @@ pub fn decide_placement(store: &Store, request: &PlacementRequest) -> Result<Pla
         ));
         return Ok(decision(None, waiting));
     };
-    if !binding["root_scope"].as_str().is_some_and(|root| {
-        !root.is_empty() && root != "*" && root.len() <= 4096 && !root.contains('\0')
-    }) || binding["root_scope"].as_str()
-        != record.and_then(|node| node["inventory"]["project_roots"][&request.project_id].as_str())
-    {
+    let root_scope = binding["root_scope"].as_str().unwrap_or_default();
+    let valid_root_scope =
+        !root_scope.is_empty() && root_scope != "*" && root_scope.len() <= 4096 && !root_scope.contains('\0');
+    let declared = valid_root_scope
+        && record.is_some_and(|node| {
+            node_declares_project_root(
+                &identity.node_id,
+                &identity.installation_id,
+                &node["inventory"],
+                &request.project_id,
+                root_scope,
+            )
+        });
+    if !declared {
         waiting.push(wait(
             "worker_root_not_declared_exactly",
             FactSource::HostReported,
@@ -1095,6 +1537,10 @@ pub fn decide_placement(store: &Store, request: &PlacementRequest) -> Result<Pla
                 .supported_effects
                 .iter()
                 .any(|effect| effect_capability(effect) == Some(Capability::EditFile)))
+        || (capability == Capability::AcpAgentEdit
+            && !worker.supported_effects.iter().any(|effect| {
+                matches!(effect.as_str(), "acp.write" | "file.write")
+            }))
     {
         waiting.push(wait(
             "capability_or_effect_not_supported",
@@ -1518,6 +1964,192 @@ mod tests {
             .unwrap()
             .contains("must-not-leak"));
     }
+    fn discovered_entry(path: &str, status: &str) -> Value {
+        json!({
+            "name": path.rsplit('/').next().unwrap_or("repo"),
+            "canonical_path": path,
+            "source": "dsh_workspace_registry",
+            "status": status,
+            "markers": [".git", "Cargo.toml", "private-note.txt"],
+            "git_detected": true,
+            "host_workspace_key": "dsh-ws-1",
+            "observed_at": "2026-01-01T00:00:00Z"
+        })
+    }
+
+    #[test]
+    fn inventory_discovered_workspaces_are_normalized_bounded_and_deduped() {
+        let _guard = lock();
+        let raw = json!([
+            discovered_entry("/home/dev/service", "ok"),
+            discovered_entry("/home/dev/service/", "ok"),
+            discovered_entry("/home/dev/missing", "missing_dir"),
+            {"name": "bad", "canonical_path": "/home/../etc", "source": "directory_scan", "status": "ok"},
+            {"name": "root", "canonical_path": "/", "source": "directory_scan", "status": "ok"},
+            {"name": "rel", "canonical_path": "relative/dir", "source": "directory_scan", "status": "ok"},
+            {"name": "C:/", "canonical_path": "C:\\", "source": "directory_scan", "status": "ok"},
+            {"name": "windows", "canonical_path": "C:\\Users\\dev\\app", "source": "directory_scan", "status": "ok", "markers": [".ssh/id_rsa"]},
+            "not-an-object",
+            {"name": "extra", "canonical_path": "/srv/extra", "source": "directory_scan", "status": "ok", "unexpected": true}
+        ]);
+        let (workspaces, issues) = normalize_discovered_workspaces(
+            "node-a",
+            "install-a",
+            Some(&raw),
+            Freshness::Fresh,
+        );
+        assert_eq!(workspaces.len(), 3, "{workspaces:?}");
+        assert_eq!(workspaces[0].canonical_path, "/home/dev/service");
+        assert_eq!(workspaces[0].name, "service");
+        assert_eq!(workspaces[0].status, DiscoveredWorkspaceStatus::Ok);
+        assert_eq!(workspaces[0].markers, vec![".git".to_owned(), "Cargo.toml".to_owned()]);
+        assert_eq!(workspaces[0].permission_boundary, WORKSPACE_DISCOVERY_BOUNDARY);
+        assert_eq!(
+            workspaces[0].workspace_id,
+            compute_workspace_id("node-a", "install-a", "/home/dev/service")
+        );
+        assert!(workspaces[0].workspace_id.starts_with("ws_"));
+        assert_eq!(workspaces[0].workspace_id.len(), 27);
+        assert_eq!(workspaces[1].status, DiscoveredWorkspaceStatus::MissingDir);
+        assert_eq!(workspaces[2].canonical_path, "C:\\Users\\dev\\app");
+        assert_eq!(workspaces[2].git_detected, None);
+        assert!(workspaces[2].markers.is_empty());
+        assert!(workspaces
+            .iter()
+            .all(|workspace| !workspace.name.contains('/') && !workspace.name.contains('\\')));
+        assert!(issues
+            .iter()
+            .filter(|issue| issue.code == "invalid_discovered_workspace")
+            .count()
+            >= 6);
+        // The same path under another installation gets a distinct id.
+        assert_ne!(
+            compute_workspace_id("node-a", "install-a", "/home/dev/service"),
+            compute_workspace_id("node-b", "install-a", "/home/dev/service")
+        );
+
+        // Stale heartbeats downgrade every workspace freshness.
+        let (stale, _) = normalize_discovered_workspaces(
+            "node-a",
+            "install-a",
+            Some(&raw),
+            Freshness::Stale,
+        );
+        assert!(stale.iter().all(|w| w.freshness == Freshness::Stale));
+
+        // Name fallback: empty/path-shaped/secret-shaped names become safe labels.
+        let names = json!([
+            {"name": "", "canonical_path": "/home/dev/empty-name", "source": "dsh_workspace_registry", "status": "ok"},
+            {"name": "/home/dev/leaked", "canonical_path": "/home/dev/path-name", "source": "dsh_workspace_registry", "status": "ok"},
+            {"name": "my-api-token-secret", "canonical_path": "/home/dev/auth_token_dir", "source": "dsh_workspace_registry", "status": "ok"}
+        ]);
+        let (workspaces, _) = normalize_discovered_workspaces(
+            "node-a",
+            "install-a",
+            Some(&names),
+            Freshness::Fresh,
+        );
+        assert_eq!(workspaces[0].name, "empty-name");
+        assert_eq!(workspaces[1].name, "path-name");
+        assert_eq!(workspaces[2].name, "workspace");
+        assert!(!workspaces.iter().any(|w| w.name.contains("token")));
+    }
+
+    #[test]
+    fn inventory_discovered_workspaces_truncate_at_max_and_report_issue() {
+        let _guard = lock();
+        let entries = (0..70)
+            .map(|index| discovered_entry(&format!("/home/dev/repo-{index}"), "ok"))
+            .collect::<Vec<_>>();
+        let (workspaces, issues) = normalize_discovered_workspaces(
+            "node-a",
+            "install-a",
+            Some(&json!(entries)),
+            Freshness::Fresh,
+        );
+        assert_eq!(workspaces.len(), loom_protocol::MAX_DISCOVERED_WORKSPACES);
+        assert!(issues
+            .iter()
+            .any(|issue| issue.code == "too_many_discovered_workspaces"));
+    }
+
+    #[test]
+    fn inventory_node_declares_project_root_accepts_legacy_and_ok_discovered_only() {
+        let _guard = lock();
+        let legacy = json!({"project_roots": {"project-a": "/synthetic"}});
+        assert!(node_declares_project_root(
+            "node-host", "install-a", &legacy, "project-a", "/synthetic"
+        ));
+        assert!(!node_declares_project_root(
+            "node-host", "install-a", &legacy, "project-b", "/synthetic"
+        ));
+        let discovered = json!({"discovered_workspaces": [discovered_entry("/home/dev/service", "ok")]});
+        assert!(node_declares_project_root(
+            "node-host", "install-a", &discovered, "project-x", "/home/dev/service"
+        ));
+        // A trailing slash is lexically normalized, matching the stored root.
+        assert!(node_declares_project_root(
+            "node-host", "install-a", &discovered, "project-x", "/home/dev/service/"
+        ));
+        let missing = json!({"discovered_workspaces": [discovered_entry("/home/dev/service", "missing_dir")]});
+        assert!(!node_declares_project_root(
+            "node-host", "install-a", &missing, "project-x", "/home/dev/service"
+        ));
+        let bad = json!({"discovered_workspaces": [discovered_entry("/home/../etc", "ok")]});
+        assert!(!node_declares_project_root(
+            "node-host", "install-a", &bad, "project-x", "/home/../etc"
+        ));
+    }
+
+    #[test]
+    fn inventory_placement_accepts_ok_discovered_root_and_fails_closed_when_missing() {
+        let _guard = lock();
+        let at = Utc::now();
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path()).unwrap();
+        store.conn().execute("INSERT INTO projects(id,name,root,mode,version,created_at,inventory,origin_node_id,origin_installation_id,origin_workspace_id) VALUES('project-a','synthetic','/remote/service','read_only',1,?1,'{}','node-host','install-a','ws_x')", [at.to_rfc3339()]).unwrap();
+        let inventory = json!({"discovered_workspaces": [discovered_entry("/remote/service", "ok")]});
+        store.conn().execute("INSERT INTO nodes(id,installation_id,public_key,token_hash,status,capabilities,workers,inventory,registered_at,last_heartbeat) VALUES('node-host','install-a','','', ?1,?2,?3,?4,?5,?5)", rusqlite::params!["online", json!([{"ticket_kind":"read_summary","permission":"read"}]).to_string(), json!([{"worker_id":"default","status":"online"}]).to_string(), inventory.to_string(), at.to_rfc3339()]).unwrap();
+        store.conn().execute("INSERT INTO project_bindings(id,project_id,node_id,installation_id,worker_id,root_scope,binding_digest,approved_at) VALUES('binding-a','project-a','node-host','install-a','default','/remote/service','digest',?1)", [at.to_rfc3339()]).unwrap();
+        store.conn().execute("INSERT INTO grants(id,project_id,node_id,worker_id,installation_id,operations,version,digest,created_at,project_binding_id) VALUES('grant-a','project-a','node-host','default','install-a','[\"read\"]',1,'digest',?1,'binding-a')", [at.to_rfc3339()]).unwrap();
+        let decision = decide_placement(&store, &placement_request(at)).unwrap();
+        assert!(decision.selected.is_some(), "{:?}", decision.waiting);
+
+        // Directory disappears on the host: placement fails closed.
+        let missing = json!({"discovered_workspaces": [discovered_entry("/remote/service", "missing_dir")]});
+        store
+            .conn()
+            .execute("UPDATE nodes SET inventory=?1", [missing.to_string()])
+            .unwrap();
+        let decision = decide_placement(&store, &placement_request(at)).unwrap();
+        assert!(decision.selected.is_none());
+        assert!(decision
+            .waiting
+            .iter()
+            .any(|reason| reason.code == "worker_root_not_declared_exactly"));
+
+        // Held snapshot view links the live managed project.
+        store
+            .conn()
+            .execute("UPDATE nodes SET inventory=?1", [inventory.to_string()])
+            .unwrap();
+        let record = store.list("nodes").unwrap().remove(0);
+        let view = trusted_node_view(&store, &identity(), Some(&record), at).unwrap();
+        let workspace = &view.discovered_workspaces[0];
+        assert_eq!(workspace.managed_project_id.as_deref(), Some("project-a"));
+        assert_eq!(workspace.bound_worker_ids, vec!["default".to_owned()]);
+        assert!(workspace.has_active_grant);
+
+        // Revoking the Grant clears the live flag without touching discovery.
+        store
+            .conn()
+            .execute("UPDATE grants SET revoked_at=?1 WHERE id='grant-a'", [at.to_rfc3339()])
+            .unwrap();
+        let record = store.list("nodes").unwrap().remove(0);
+        let view = trusted_node_view(&store, &identity(), Some(&record), at).unwrap();
+        assert!(!view.discovered_workspaces[0].has_active_grant);
+    }
+
     #[test]
     fn inventory_write_requires_bounded_supported_effect() {
         let _guard = lock();
@@ -1531,5 +2163,150 @@ mod tests {
             .waiting
             .iter()
             .any(|reason| reason.code == "grant_operation_missing"));
+    }
+
+    #[test]
+    fn detected_agents_are_bounded_normalized_and_never_echo_paths() {
+        let _guard = lock();
+        let raw = json!([
+            {"agent_key":"dsh","harness_kind":"acp:dsh","binary_found":true,"enabled_worker_id":"acp-dsh","binary_path":"/usr/local/bin/dsh"},
+            {"agent_key":"gemini","harness_kind":"acp:gemini","binary_found":true},
+            {"agent_key":"dsh","harness_kind":"acp:dsh","binary_found":true},
+            {"agent_key":"../etc/passwd","harness_kind":"acp:bad","binary_found":true},
+            {"agent_key":"codex","harness_kind":"dsh","binary_found":true},
+            "not an object"
+        ]);
+        let (agents, issues) = normalize_detected_agents(Some(&raw));
+        // An entry carrying an unknown local path field cannot deserialize into
+        // the strict wire DTO, so it is dropped; an invalid key/harness is
+        // reported as an issue. Nothing unknown is ever echoed.
+        assert_eq!(agents.len(), 2, "binary_path entry, invalid key and duplicate dropped");
+        assert_eq!(agents[0].agent_key, "gemini");
+        assert_eq!(agents[0].harness_kind, "acp:gemini");
+        assert_eq!(agents[0].enabled_worker_id, None);
+        assert_eq!(agents[1].agent_key, "dsh");
+        assert_eq!(agents[1].enabled_worker_id, None);
+        assert!(issues.iter().any(|issue| issue.code == "invalid_detected_agent"));
+        let serialized = serde_json::to_string(&agents).unwrap();
+        assert!(!serialized.contains("/usr/local/bin/dsh"), "{serialized}");
+        assert!(!serialized.contains("binary_path"), "{serialized}");
+        // Dedupe keeps the first clean declaration of a key, including its enabled worker.
+        let clean = json!([
+            {"agent_key":"dsh","harness_kind":"acp:dsh","binary_found":true,"enabled_worker_id":"acp-dsh"},
+            {"agent_key":"gemini","harness_kind":"acp:gemini","binary_found":true},
+            {"agent_key":"dsh","harness_kind":"acp:dsh","binary_found":true}
+        ]);
+        let (agents, issues) = normalize_detected_agents(Some(&clean));
+        assert_eq!(agents.len(), 2);
+        assert_eq!(agents[0].agent_key, "dsh");
+        assert_eq!(agents[0].enabled_worker_id.as_deref(), Some("acp-dsh"));
+        assert_eq!(agents[1].agent_key, "gemini");
+        assert!(issues.is_empty(), "{issues:?}");
+
+        // More than the bound is truncated, never accepted unbounded.
+        let many: Vec<Value> = (0..20)
+            .map(|index| json!({"agent_key":format!("agent{index}"),"harness_kind":"acp:x","binary_found":false}))
+            .collect();
+        let (agents, issues) = normalize_detected_agents(Some(&json!(many)));
+        assert_eq!(agents.len(), MAX_DETECTED_ACP_AGENTS);
+        assert!(issues.iter().any(|issue| issue.code == "too_many_detected_agents"));
+        // Non-array input is an issue, not a panic.
+        let (agents, issues) = normalize_detected_agents(Some(&json!({"agent_key":"dsh"})));
+        assert!(agents.is_empty());
+        assert!(issues.iter().any(|issue| issue.code == "invalid_detected_agents"));
+    }
+
+    #[test]
+    fn node_view_exposes_bounded_detected_agents_without_binary_location() {
+        let _guard = lock();
+        let at = Utc::now();
+        let (_dir, store) = store_with_node(at, "online", true);
+        let inventory = json!({
+            "project_roots": {"project-a": "/synthetic"},
+            "discovered_workspaces": [],
+            "detected_agents": [
+                {"agent_key":"dsh","harness_kind":"acp:dsh","binary_found":true,"enabled_worker_id":"acp-dsh"},
+                {"agent_key":"gemini","harness_kind":"acp:gemini","binary_found":false}
+            ]
+        });
+        store
+            .conn()
+            .execute(
+                "UPDATE nodes SET inventory=?1, workers=?2 WHERE id='node-host' AND installation_id='install-a'",
+                rusqlite::params![
+                    inventory.to_string(),
+                    json!([
+                        {"worker_id":"default","harness_kind":"bare-rust-deterministic","status":"online","capabilities":["read_summary","edit_file"]},
+                        {"worker_id":"acp-dsh","harness_kind":"acp:dsh","profile_id":"acp","status":"online","capabilities":["acp_agent_turn","acp_agent_edit"],"supported_effects":["acp.write","file.write"]}
+                    ])
+                    .to_string()
+                ],
+            )
+            .unwrap();
+        let record = store.list("nodes").unwrap().remove(0);
+        let view = node_view(&identity(), Some(&record), at);
+        assert_eq!(view.detected_agents.len(), 2);
+        assert_eq!(view.detected_agents[0].enabled_worker_id.as_deref(), Some("acp-dsh"));
+        assert!(!view.detected_agents[1].binary_found);
+        let encoded = serde_json::to_string(&view).unwrap();
+        assert!(!encoded.contains("binary_path"));
+        // ACP capabilities and supported_effects project onto the exact Worker.
+        let acp = view.workers.iter().find(|w| w.worker_id == "acp-dsh").unwrap();
+        assert!(acp.capabilities.contains(&Capability::AcpAgentTurn));
+        assert!(acp.capabilities.contains(&Capability::AcpAgentEdit));
+        assert!(acp.supported_effects.iter().any(|effect| effect == "file.write"));
+    }
+
+    #[test]
+    fn acp_agent_edit_requires_bounded_acp_write_effect() {
+        let _guard = lock();
+        let at = Utc::now();
+        let (_dir, store) = store_with_node(at, "online", true);
+        store
+            .conn()
+            .execute(
+                "UPDATE nodes SET inventory=?1, workers=?2 WHERE id='node-host' AND installation_id='install-a'",
+                rusqlite::params![
+                    json!({"project_roots":{"project-a":"/synthetic"}}).to_string(),
+                    json!([{"worker_id":"default","harness_kind":"bare-rust-deterministic","status":"online","capabilities":["read_summary","edit_file"]}]).to_string()
+                ],
+            )
+            .unwrap();
+        store.conn().execute(
+            "INSERT INTO project_bindings(id,project_id,node_id,installation_id,worker_id,root_scope,binding_digest,approved_at) VALUES('binding-acp','project-a','node-host','install-a','acp-dsh','/synthetic','digest',?1)",
+            [at.to_rfc3339()],
+        ).unwrap();
+        store.conn().execute(
+            "INSERT INTO grants(id,project_id,node_id,worker_id,installation_id,operations,version,digest,created_at,project_binding_id) VALUES('grant-acp','project-a','node-host','acp-dsh','install-a','[\"read\",\"write\"]',1,'digest',?1,'binding-acp')",
+            [at.to_rfc3339()],
+        ).unwrap();
+        // ACP worker without the write effect is refused for acp_agent_edit.
+        store.conn().execute(
+            "UPDATE nodes SET workers=?1 WHERE id='node-host' AND installation_id='install-a'",
+            rusqlite::params![json!([
+                {"worker_id":"default","harness_kind":"bare-rust-deterministic","status":"online"},
+                {"worker_id":"acp-dsh","harness_kind":"acp:dsh","status":"online","capabilities":["acp_agent_turn","acp_agent_edit"]}
+            ]).to_string()],
+        ).unwrap();
+        let mut request = placement_request(at);
+        request.capability = "acp_agent_edit".into();
+        request.worker_id = "acp-dsh".into();
+        request.grant_id = "grant-acp".into();
+        request.project_binding_id = "binding-acp".into();
+        let decision = decide_placement(&store, &request).unwrap();
+        assert!(decision
+            .waiting
+            .iter()
+            .any(|reason| reason.code == "capability_or_effect_not_supported"));
+        // With the bounded write effect declared, placement succeeds.
+        store.conn().execute(
+            "UPDATE nodes SET workers=?1 WHERE id='node-host' AND installation_id='install-a'",
+            rusqlite::params![json!([
+                {"worker_id":"default","harness_kind":"bare-rust-deterministic","status":"online"},
+                {"worker_id":"acp-dsh","harness_kind":"acp:dsh","status":"online","capabilities":["acp_agent_turn","acp_agent_edit"],"supported_effects":["acp.write"]}
+            ]).to_string()],
+        ).unwrap();
+        let decision = decide_placement(&store, &request).unwrap();
+        assert!(decision.selected.is_some(), "{:?}", decision.waiting);
     }
 }

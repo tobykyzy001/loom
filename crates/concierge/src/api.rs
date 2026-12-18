@@ -92,7 +92,30 @@ impl std::fmt::Display for ApiError {
 }
 pub type ApiResult<T> = std::result::Result<T, ApiError>;
 impl From<rusqlite::Error> for ApiError {
-    fn from(_: rusqlite::Error) -> Self {
+    fn from(error: rusqlite::Error) -> Self {
+        if let rusqlite::Error::SqliteFailure(failure, Some(message)) = &error {
+            let skill_unique = failure.code == rusqlite::ErrorCode::ConstraintViolation
+                && failure.extended_code == 2067
+                && (message.contains("agent_skills_unique_user_slug")
+                    || message.contains("agent_skills_unique_project_slug"));
+            if skill_unique {
+                return Self::conflict(
+                    "skill_slug_conflict",
+                    "A Skill with this slug already exists in the same scope; choose a different slug",
+                );
+            }
+            let project_root_unique = failure.code == rusqlite::ErrorCode::ConstraintViolation
+                && failure.extended_code == 2067
+                && (message.contains("idx_projects_local_root_unique")
+                    || message.contains("idx_projects_host_root_unique")
+                    || message.contains("projects.root"));
+            if project_root_unique {
+                return Self::conflict(
+                    "project_already_registered",
+                    "A Project for this exact host installation and root is already registered",
+                );
+            }
+        }
         Self::new(
             StatusCode::INTERNAL_SERVER_ERROR,
             "storage_error",
@@ -119,6 +142,18 @@ impl From<anyhow::Error> for ApiError {
 impl From<loom_protocol::ProtocolError> for ApiError {
     fn from(e: loom_protocol::ProtocolError) -> Self {
         ApiError::bad(e.to_string())
+    }
+}
+
+impl From<serde_json::Error> for ApiError {
+    fn from(error: serde_json::Error) -> Self {
+        Self::bad(format!("Invalid versioned JSON projection: {error}"))
+    }
+}
+
+impl From<loom_protocol::PipelineValidationError> for ApiError {
+    fn from(error: loom_protocol::PipelineValidationError) -> Self {
+        Self::bad(error.to_string())
     }
 }
 
@@ -279,8 +314,39 @@ fn admin_routes(_state: Arc<State>) -> Router<Arc<State>> {
             post(create_credential_action),
         )
         .route("/project-bindings", post(create_project_binding))
+        .route("/workspaces/adopt", post(adopt_workspace))
         .route("/placement/evaluate", post(evaluate_placement))
         .route("/nodes/{id}/inventory", get(node_inventory))
+        .route(
+            "/conversations",
+            get(conversations).post(create_conversation_route),
+        )
+        .route(
+            "/conversations/{id}",
+            get(conversation).patch(update_conversation_route),
+        )
+        .route("/conversations/{id}/messages", post(conversation_message))
+        .route(
+            "/conversations/{id}/messages/stream",
+            post(conversation_message_stream),
+        )
+        .route(
+            "/conversations/{id}/runs/{run_id}/approve",
+            post(approve_dispatch_run),
+        )
+        .route(
+            "/conversations/{id}/runs/{run_id}/discard",
+            post(discard_dispatch_run),
+        )
+        .route(
+            "/conversations/{id}/runs/{run_id}/cancel",
+            post(cancel_dispatch_run),
+        )
+        .route(
+            "/concierge/llm",
+            get(get_concierge_llm).put(update_concierge_llm),
+        )
+        .route("/concierge/llm/test", post(test_concierge_llm))
         .route("/grants", get(grants).post(create_grant))
         .route("/grants/{id}/revoke", post(revoke_grant))
         .route("/nodes", get(nodes))
@@ -296,6 +362,25 @@ fn admin_routes(_state: Arc<State>) -> Router<Arc<State>> {
         .route("/preferences", get(preference).put(update_preference))
         .route("/memories", get(memories).post(create_memory))
         .route("/memories/{id}", patch(edit_memory).delete(delete_memory))
+        .route("/memory-suggestions", get(list_memory_suggestions))
+        .route(
+            "/memory-suggestions/{id}/accept",
+            post(accept_memory_suggestion),
+        )
+        .route(
+            "/memory-suggestions/{id}/dismiss",
+            post(dismiss_memory_suggestion),
+        )
+        .route(
+            "/agent-skills",
+            get(list_agent_skills).post(create_agent_skill),
+        )
+        .route(
+            "/agent-skills/{id}",
+            get(get_agent_skill)
+                .patch(update_agent_skill)
+                .delete(delete_agent_skill),
+        )
         .route("/messages", get(messages).post(message))
         .route("/sources", get(list_sources).post(register_source))
         .route(
@@ -333,6 +418,21 @@ fn admin_routes(_state: Arc<State>) -> Router<Arc<State>> {
             post(rollback_install_plan),
         )
         .route("/install-plans/{id}/observe", post(observe_install_plan))
+        .route("/ssh-deployments/binaries", get(list_ssh_deployment_binaries))
+        .route(
+            "/ssh-deployments/preflight",
+            post(preflight_ssh_deployment),
+        )
+        .route("/ssh-deployments", get(list_ssh_deployments))
+        .route("/ssh-deployments/{batch_id}", get(get_ssh_deployment))
+        .route(
+            "/ssh-deployments/{batch_id}/confirm",
+            post(confirm_ssh_deployment),
+        )
+        .route(
+            "/ssh-deployments/{batch_id}/targets/{target_id}/retry",
+            post(retry_ssh_deployment_target),
+        )
         .route("/inventory", get(inventory))
 }
 

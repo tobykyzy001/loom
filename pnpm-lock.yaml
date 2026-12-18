@@ -210,6 +210,12 @@ importers:
 
   packages/node-client: {}
 
+  packages/node-gemini:
+    dependencies:
+      '@loom/node-client':
+        specifier: workspace:*
+        version: link:../node-client
+
   plugins/dsh-loom:
     dependencies:
       '@deepseek-ai/cosmokit':

@@ -3,17 +3,29 @@ import { ref } from 'vue'
 import AppIcon from '../components/AppIcon.vue'
 import EmptyState from '../components/EmptyState.vue'
 import ConsolePageHeader from '../components/ConsolePageHeader.vue'
+import SshBatchDeployPanel from '../components/SshBatchDeployPanel.vue'
 import { fixtureComponent, installFixtureHosts, installStatusText } from '../lib/installPlan'
 import { shortId } from '../lib/format'
-import type { InstallOutcome, InstallPlan, InstallPlanPolicy, InstallTarget } from '../api/types'
+import type { InstallOutcome, InstallPlan, InstallPlanPolicy, InstallTarget, SshAcpAgentKey, SshBinaryCandidate, SshDeploymentBatch, SshDeploymentPolicy } from '../api/types'
 
-const props = defineProps<{ plans: InstallPlan[]; policy: InstallPlanPolicy | null; loading?: boolean; busy?: boolean; error?: string; readError?: string }>()
+const props = defineProps<{
+  plans: InstallPlan[]; policy: InstallPlanPolicy | null; loading?: boolean; busy?: boolean; error?: string; readError?: string
+  sshBatches?: SshDeploymentBatch[]; sshPolicy?: SshDeploymentPolicy | null; sshBinaries?: SshBinaryCandidate[]; sshSelectedBatchId?: string | null
+  sshLoading?: boolean; sshBusy?: boolean; sshError?: string; sshReadError?: string
+}>()
 const emit = defineEmits<{
   refresh: []
   create: [ids: string[]]
   approve: [plan: InstallPlan, target: InstallTarget]
   rollback: [plan: InstallPlan, target: InstallTarget]
   observe: [plan: InstallPlan, target: InstallTarget, operation: 'apply' | 'rollback', outcome: InstallOutcome]
+  sshRefresh: []
+  sshPreflight: [input: { hosts_text: string; coordinator_url: string; offline_exit_after_days: number; workspace_scan_roots: string[]; enabled_acp_agents: SshAcpAgentKey[] }]
+  sshConfirm: [batchId: string, selectedTargetIds: string[] | undefined]
+  sshRetry: [batchId: string, targetId: string, reconcileUnknownConfirmed: boolean]
+  sshPoll: [batchId: string]
+  sshSelectBatch: [batchId: string | null]
+  openDevices: []
 }>()
 const selected = ref(new Set(installFixtureHosts.filter(host => host.selectedByDefault).map(host => host.host_key)))
 const observationChoice = ref<Record<string, InstallOutcome>>({})
@@ -33,12 +45,29 @@ function operationType(target: InstallTarget): 'apply' | 'rollback' | null {
 
 <template>
   <section class="page-view install-plans-view">
-    <ConsolePageHeader title="部署" :count="`${plans.length} 份计划`" note="只支持合成 Inventory 的 Bare 候选包；不涉及真实主机安装、SSH、Grant 或 Profile 变更">
+    <ConsolePageHeader title="部署" :count="`${plans.length} 份合成计划 · ${(sshBatches ?? []).length} 个 SSH 批次`" note="双模式隔离：上方真实 SSH 批量下发需管理员显式确认；下方合成审阅只支持 fixture Inventory，不涉及真实主机安装或 Grant">
       <template #actions>
         <span class="status-indicator" :data-status="policy?.fixture_reporting ? 'proposed' : 'cancelled'" data-status-kind="synthetic">{{ policy?.fixture_reporting ? '模拟模式（服务端允许）' : '仅审阅' }}</span>
         <button class="button secondary" :disabled="loading || busy" @click="emit('refresh')"><AppIcon name="refresh" :size="14" />刷新</button>
       </template>
     </ConsolePageHeader>
+    <SshBatchDeployPanel
+      :batches="sshBatches ?? []"
+      :policy="sshPolicy ?? null"
+      :binaries="sshBinaries ?? []"
+      :selected-batch-id="sshSelectedBatchId ?? null"
+      :loading="sshLoading"
+      :busy="sshBusy"
+      :error="sshError"
+      :read-error="sshReadError"
+      @refresh="emit('sshRefresh')"
+      @preflight="input => emit('sshPreflight', input)"
+      @confirm="(batchId, ids) => emit('sshConfirm', batchId, ids)"
+      @retry="(batchId, targetId, reconcile) => emit('sshRetry', batchId, targetId, reconcile)"
+      @poll="batchId => emit('sshPoll', batchId)"
+      @select-batch="batchId => emit('sshSelectBatch', batchId)"
+      @open-devices="emit('openDevices')"
+    />
     <p class="plans-policy">{{ policy && policy.fixture_reporting ? '合成审阅 · 非真机部署：服务端已显式启用 fixture 报告，只记录测试提供的观察，不代表真实节点反馈。' : '合成审阅 · 非真机部署：fixture 报告当前关闭。仅可审阅计划，无法记录健康观察或回滚结果。' }}</p>
     <p v-if="error" class="inline-note danger-note" role="alert">{{ error }}</p>
     <article class="card plan-draft">
@@ -90,7 +119,7 @@ function operationType(target: InstallTarget): 'apply' | 'rollback' | null {
 }
 .plans-policy { margin: 0 0 16px; color: var(--text-tertiary, var(--faint)); font-size: 12px; line-height: 1.55; overflow-wrap: anywhere; }
 .plan-draft,
-.install-plan-card { padding: 20px; border-color: var(--border-subtle, var(--line)); border-radius: var(--radius-lg, 12px); box-shadow: var(--shadow-xs, 0 1px 2px rgba(17, 24, 39, .04)); }
+.install-plan-card { padding: var(--card-padding); }
 .section-heading h2 { color: var(--text-primary, var(--ink)); font-size: 16px; }
 .section-heading .tiny { color: var(--text-tertiary, var(--faint)); font-size: 12px; }
 .count-pill { font-size: 12px; }
@@ -130,7 +159,7 @@ function operationType(target: InstallTarget): 'apply' | 'rollback' | null {
 .plan-card-heading h2 { margin-top: 8px; color: var(--text-primary, var(--ink)); font-family: var(--font-mono, var(--mono)); font-size: 15px; font-weight: 600; line-height: 1.45; overflow-wrap: anywhere; word-break: break-all; }
 .plan-card-heading .status-badge { flex-shrink: 0; font-size: 12px; }
 .plan-provenance { margin-top: 10px; color: var(--text-tertiary, var(--faint)); font-size: 12px; line-height: 1.5; overflow-wrap: anywhere; }
-.plan-digest { display: grid; grid-template-columns: 132px minmax(0, 1fr); gap: 12px; margin: 16px 0 0; padding: 14px; background: var(--bg-subtle, #f8f9fb); border: 1px solid var(--border-subtle, var(--line)); border-radius: var(--radius-md, 8px); }
+.plan-digest { display: grid; grid-template-columns: 132px minmax(0, 1fr); gap: 12px; margin: 16px 0 0; padding: 14px; background: var(--bg-subtle, #f8f9fb); border: 1px solid var(--border-hairline); border-radius: var(--radius-md, 8px); }
 .plan-digest dt { color: var(--text-tertiary, var(--faint)); font-size: 12px; line-height: 1.5; }
 .plan-digest dd { margin: 0; font-family: var(--font-mono, var(--mono)); font-size: 12px; line-height: 1.6; }
 .install-targets { margin-top: 18px; }
@@ -157,8 +186,6 @@ function operationType(target: InstallTarget): 'apply' | 'rollback' | null {
 .inline-note,
 .install-target > .small { color: var(--text-secondary, var(--muted)); font-size: 12px; line-height: 1.55; }
 @media (max-width: 520px) {
-  .plan-draft,
-  .install-plan-card { padding: 16px; }
   .fixture-component { align-items: flex-start; }
   .draft-footer { flex-wrap: wrap; gap: 12px; }
   .draft-footer .button { width: 100%; margin-left: 0; }

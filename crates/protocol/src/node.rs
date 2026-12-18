@@ -186,6 +186,10 @@ pub struct AssignmentPayload {
     pub project_id: ProjectId,
     pub objective: String,
     pub kind: TicketKind,
+    /// Optional, server-selected upstream bytes for multi-node dispatch.
+    /// Old protocol documents remain valid without this field.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dispatch_input: Option<crate::dispatch::DispatchUpstreamInput>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -371,6 +375,423 @@ pub fn validate_challenge_expiry(
     validate_expiry(created_at, Some(expires_at))
 }
 
+/// Versioned read-only host workspace discovery carried inside a Node's
+/// `inventory.discovered_workspaces` array. Discovery is never permission:
+/// nothing here creates a Project, ProjectBinding or Grant.
+pub const DISCOVERED_WORKSPACE_SCHEMA: &str = "loom.discovered-workspace.v1";
+pub const MAX_DISCOVERED_WORKSPACES: usize = 64;
+pub const MAX_WORKSPACE_NAME_CHARS: usize = 120;
+pub const MAX_WORKSPACE_PATH_BYTES: usize = 4096;
+pub const MAX_WORKSPACE_MARKERS: usize = 8;
+
+/// Fixed, public vocabulary for observed project markers. Arbitrary host
+/// filenames or private paths are never echoed through this field.
+pub const WORKSPACE_MARKER_ALLOWLIST: [&str; 9] = [
+    ".git",
+    "Cargo.toml",
+    "package.json",
+    "pnpm-workspace.yaml",
+    "pyproject.toml",
+    "go.mod",
+    "pom.xml",
+    "CMakeLists.txt",
+    "Makefile",
+];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DiscoveredWorkspaceSource {
+    /// Found by a bounded read-only directory scan on the host.
+    DirectoryScan,
+    /// Read from the DSH host `ctx.workspaceRegistry`.
+    DshWorkspaceRegistry,
+    /// Explicitly declared local directory (CLI/config).
+    ExplicitProjectRoot,
+}
+
+impl DiscoveredWorkspaceSource {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::DirectoryScan => "directory_scan",
+            Self::DshWorkspaceRegistry => "dsh_workspace_registry",
+            Self::ExplicitProjectRoot => "explicit_project_root",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DiscoveredWorkspaceStatus {
+    /// The host verified the directory exists and can serve as a workspace root.
+    Ok,
+    /// The host still knows the record but the directory is missing/unreachable.
+    MissingDir,
+}
+
+impl DiscoveredWorkspaceStatus {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Ok => "ok",
+            Self::MissingDir => "missing_dir",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DiscoveredWorkspaceWire {
+    /// Optional host-suggested id. The Concierge always recomputes the
+    /// authoritative id from the exact installation and canonical path.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace_id: Option<String>,
+    /// Short human-readable name (directory basename or DSH title); never a
+    /// full path or credential.
+    pub name: String,
+    /// Host-canonical absolute path.
+    pub canonical_path: String,
+    pub source: DiscoveredWorkspaceSource,
+    pub status: DiscoveredWorkspaceStatus,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub markers: Vec<String>,
+    /// Whether `.git` was observed; `None` means unknown, never a fake `false`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub git_detected: Option<bool>,
+    /// Host-side read-only identifier (e.g. DSH workspace UUID) for diagnostics
+    /// only; never an authorization credential.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host_workspace_key: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub observed_at: Option<String>,
+}
+
+/// Pure syntactic absolute-path validation shared by host and Concierge.
+///
+/// This never touches the filesystem (a remote host path does not exist on the
+/// coordinator), so it only enforces cross-platform lexical rules:
+/// - bounded byte length `1..=4096`, no NUL and no control characters, no
+///   leading/trailing whitespace;
+/// - rejects generic roots and unexpanded home/wildcard spellings (`/`, `~`,
+///   `~/…`, `*`, `C:\`, `\\host\share`);
+/// - POSIX paths must start with a single `/`; Windows paths must match
+///   `^[A-Za-z]:[\\/].+` and carry at least one path component;
+/// - no `.`/`..` segments and no empty/duplicated separators.
+///
+/// Returns the lexically normalized path with redundant trailing separators
+/// removed (a root path is rejected, never normalized to a root).
+pub fn validate_workspace_absolute_path(raw: &str) -> ProtocolResult<String> {
+    let invalid = || ProtocolError::InvalidArtifact("invalid workspace canonical_path");
+    if raw.is_empty() || raw.len() > MAX_WORKSPACE_PATH_BYTES {
+        return Err(invalid());
+    }
+    if raw != raw.trim() || raw.chars().any(|c| c.is_control()) {
+        return Err(invalid());
+    }
+    if raw == "/" || raw == "~" || raw.starts_with("~/") || raw.contains('*') || raw.contains('?') {
+        return Err(invalid());
+    }
+    let bytes = raw.as_bytes();
+    if raw.starts_with("\\\\") {
+        return validate_unc_workspace_path(raw);
+    }
+    let windows = bytes.len() >= 3
+        && bytes[0].is_ascii_alphabetic()
+        && bytes[1] == b':'
+        && matches!(bytes[2], b'\\' | b'/');
+    if windows {
+        let drive = raw.as_bytes()[0] as char;
+        let tail = &raw[3..];
+        let tail = tail.trim_end_matches(['\\', '/']);
+        if tail.is_empty() {
+            return Err(invalid());
+        }
+        let mut normalized = String::with_capacity(raw.len());
+        normalized.push(drive);
+        normalized.push(':');
+        normalized.push_str(&raw[2..3]);
+        for (index, component) in tail.split(['\\', '/']).enumerate() {
+            if component.is_empty() || component == "." || component == ".." {
+                return Err(invalid());
+            }
+            if index > 0 {
+                normalized.push(raw.as_bytes()[2] as char);
+            }
+            normalized.push_str(component);
+        }
+        return Ok(normalized);
+    }
+    if !raw.starts_with('/') || raw.starts_with("//") {
+        return Err(invalid());
+    }
+    let tail = raw[1..].trim_end_matches('/');
+    if tail.is_empty() {
+        return Err(invalid());
+    }
+    let mut normalized = String::with_capacity(raw.len());
+    for component in tail.split('/') {
+        if component.is_empty() || component == "." || component == ".." {
+            return Err(invalid());
+        }
+        normalized.push('/');
+        normalized.push_str(component);
+    }
+    Ok(normalized)
+}
+
+/// UNC paths carry `\\server\share` plus at least one directory component;
+/// bare share roots and traversal segments are rejected.
+fn validate_unc_workspace_path(raw: &str) -> ProtocolResult<String> {
+    let invalid = || ProtocolError::InvalidArtifact("invalid workspace canonical_path");
+    let rest = raw.strip_prefix("\\\\").ok_or_else(invalid)?;
+    let mut components = rest.split(['\\', '/']);
+    let server = components.next().unwrap_or_default();
+    let share = components.next().unwrap_or_default();
+    if server.is_empty() || share.is_empty() {
+        return Err(invalid());
+    }
+    let mut normalized = format!("\\\\{server}\\{share}");
+    let mut saw_child = false;
+    for component in components {
+        if component.is_empty() || component == "." || component == ".." {
+            return Err(invalid());
+        }
+        normalized.push('\\');
+        normalized.push_str(component);
+        saw_child = true;
+    }
+    if !saw_child {
+        return Err(invalid());
+    }
+    Ok(normalized)
+}
+
+impl DiscoveredWorkspaceWire {
+    /// Validate the statement against the public grammar. Concierge applies
+    /// additional zero-trust normalization (authoritative id, name fallback,
+    /// marker allowlist, dedupe and bounds) before projecting anything.
+    pub fn validate(&self) -> ProtocolResult<()> {
+        validate_workspace_absolute_path(&self.canonical_path)?;
+        let name_chars = self.name.chars().count();
+        if name_chars == 0
+            || name_chars > MAX_WORKSPACE_NAME_CHARS
+            || self.name.chars().any(|c| c.is_control())
+        {
+            return Err(ProtocolError::InvalidArtifact("invalid workspace name"));
+        }
+        if self.markers.len() > MAX_WORKSPACE_MARKERS {
+            return Err(ProtocolError::InvalidArtifact("too many workspace markers"));
+        }
+        if self
+            .markers
+            .iter()
+            .any(|marker| !WORKSPACE_MARKER_ALLOWLIST.contains(&marker.as_str()))
+        {
+            return Err(ProtocolError::InvalidArtifact("unsupported workspace marker"));
+        }
+        if let Some(key) = &self.host_workspace_key {
+            if key.is_empty() || key.len() > 128 || key.chars().any(|c| c.is_control()) {
+                return Err(ProtocolError::InvalidArtifact(
+                    "invalid workspace host key",
+                ));
+            }
+        }
+        if let Some(observed) = &self.observed_at {
+            if observed.is_empty()
+                || observed.len() > 80
+                || observed.chars().any(|c| c.is_control())
+            {
+                return Err(ProtocolError::InvalidArtifact(
+                    "invalid workspace observed_at",
+                ));
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Fixed public vocabulary for locally probed ACP Agent CLIs. This is a
+/// discovery fact only: seeing an executable never enables a Worker, creates a
+/// Grant or authorizes a turn.
+pub const DETECTED_ACP_AGENT_KEYS: [&str; 4] = ["dsh", "gemini", "claude", "codex"];
+pub const MAX_DETECTED_ACP_AGENTS: usize = 16;
+pub const MAX_AGENT_KEY_CHARS: usize = 32;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DetectedAcpAgentWire {
+    /// Short public agent key (`dsh`, `gemini`, `claude`, `codex`). Never a path
+    /// or executable location.
+    pub agent_key: String,
+    /// Public ACP harness kind (`acp:dsh`, ...).
+    pub harness_kind: String,
+    /// Whether a local executable was observed on PATH by an existence-only
+    /// probe. No binary was executed.
+    pub binary_found: bool,
+    /// The exact Worker id when the operator explicitly enabled this agent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub enabled_worker_id: Option<String>,
+}
+
+impl DetectedAcpAgentWire {
+    /// Validate against the public bounded grammar. Concierge additionally
+    /// normalizes and bounds the list before projecting anything.
+    pub fn validate(&self) -> ProtocolResult<()> {
+        let invalid = || ProtocolError::InvalidArtifact("invalid detected_acp_agent");
+        let key_chars = self.agent_key.chars().count();
+        if key_chars == 0
+            || key_chars > MAX_AGENT_KEY_CHARS
+            || !self
+                .agent_key
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'-' | b'_'))
+        {
+            return Err(invalid());
+        }
+        if !self.harness_kind.starts_with("acp:")
+            || self.harness_kind.len() <= "acp:".len()
+            || self.harness_kind.len() > 64
+        {
+            return Err(invalid());
+        }
+        HarnessKind::parse(self.harness_kind.clone()).map_err(|_| invalid())?;
+        if let Some(worker) = &self.enabled_worker_id {
+            if worker.is_empty() || worker.len() > 128 {
+                return Err(invalid());
+            }
+            WorkerId::parse(worker.clone()).map_err(|_| invalid())?;
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod discovered_workspace_tests {
+    use super::*;
+
+    fn entry(path: &str) -> DiscoveredWorkspaceWire {
+        DiscoveredWorkspaceWire {
+            workspace_id: None,
+            name: "repo".into(),
+            canonical_path: path.into(),
+            source: DiscoveredWorkspaceSource::DshWorkspaceRegistry,
+            status: DiscoveredWorkspaceStatus::Ok,
+            markers: vec![".git".into()],
+            git_detected: Some(true),
+            host_workspace_key: Some("3f2a".into()),
+            observed_at: Some("2026-01-01T00:00:00Z".into()),
+        }
+    }
+
+    #[test]
+    fn discovered_workspace_wire_round_trips_and_rejects_unknown_fields() {
+        let wire = entry("/home/dev/repo");
+        assert_eq!(wire.validate(), Ok(()));
+        let json = serde_json::to_value(&wire).unwrap();
+        assert_eq!(json["source"], "dsh_workspace_registry");
+        assert_eq!(json["status"], "ok");
+        let parsed: DiscoveredWorkspaceWire = serde_json::from_value(json.clone()).unwrap();
+        assert_eq!(parsed, wire);
+        let mut unknown = json;
+        unknown["canonical_path_extra"] = serde_json::json!("x");
+        assert!(serde_json::from_value::<DiscoveredWorkspaceWire>(unknown).is_err());
+    }
+
+    #[test]
+    fn discovered_workspace_source_and_status_serialize_snake_case() {
+        assert_eq!(
+            serde_json::to_string(&DiscoveredWorkspaceSource::DirectoryScan).unwrap(),
+            "\"directory_scan\""
+        );
+        assert_eq!(
+            serde_json::to_string(&DiscoveredWorkspaceSource::ExplicitProjectRoot).unwrap(),
+            "\"explicit_project_root\""
+        );
+        assert_eq!(
+            serde_json::to_string(&DiscoveredWorkspaceStatus::MissingDir).unwrap(),
+            "\"missing_dir\""
+        );
+    }
+
+    #[test]
+    fn discovered_workspace_canonical_path_accepts_posix_and_windows_absolute_paths() {
+        assert_eq!(
+            validate_workspace_absolute_path("/home/dev/my-service").unwrap(),
+            "/home/dev/my-service"
+        );
+        assert_eq!(
+            validate_workspace_absolute_path("/Users/me/App/").unwrap(),
+            "/Users/me/App"
+        );
+        assert_eq!(
+            validate_workspace_absolute_path("C:\\Users\\dev\\app").unwrap(),
+            "C:\\Users\\dev\\app"
+        );
+        assert_eq!(
+            validate_workspace_absolute_path("d:/work/app").unwrap(),
+            "d:/work/app"
+        );
+        assert_eq!(
+            validate_workspace_absolute_path("C:\\Users\\dev\\app\\").unwrap(),
+            "C:\\Users\\dev\\app"
+        );
+        assert_eq!(
+            validate_workspace_absolute_path("\\\\server\\share\\repo").unwrap(),
+            "\\\\server\\share\\repo"
+        );
+        // Non-ASCII segment names are valid on POSIX.
+        assert_eq!(
+            validate_workspace_absolute_path("/srv/项目/服务").unwrap(),
+            "/srv/项目/服务"
+        );
+    }
+
+    #[test]
+    fn discovered_workspace_canonical_path_rejects_relative_roots_and_traversal() {
+        for raw in [
+            "", "/", "//", "///", "~", "~/", "~/repo", "*", "/tmp/*", "/tmp/?", "repo",
+            "relative/dir", "./repo", "../repo", "/home/../etc", "/home/./repo", "/home//repo",
+            "/home/dev/..", " /home/dev", "/home/dev ", "/home/dev\n",
+            "/home/dev\0", "C:", "C:\\", "C:/", "c:\\..", "C:\\a\\..\\b", "C:\\a\\\\b",
+            "\\\\", "\\\\server", "\\\\server\\share", "\\\\server\\\\share\\repo",
+            "\\\\server\\share\\..\\repo", "\\\\server\\share\\\\repo",
+        ] {
+            assert!(
+                validate_workspace_absolute_path(raw).is_err(),
+                "{raw:?} must be rejected"
+            );
+        }
+        let too_long = format!("/{}", "a".repeat(MAX_WORKSPACE_PATH_BYTES));
+        assert!(validate_workspace_absolute_path(&too_long).is_err());
+    }
+
+    #[test]
+    fn discovered_workspace_wire_validates_name_markers_and_keys() {
+        let mut wire = entry("/home/dev/repo");
+        assert_eq!(wire.validate(), Ok(()));
+        wire.name = String::new();
+        assert!(wire.validate().is_err());
+        wire.name = "x".repeat(MAX_WORKSPACE_NAME_CHARS + 1);
+        assert!(wire.validate().is_err());
+        wire.name = "a\nb".into();
+        assert!(wire.validate().is_err());
+        let mut wire = entry("/home/dev/repo");
+        wire.markers = vec![".git".into(), "Cargo.toml".into()];
+        assert_eq!(wire.validate(), Ok(()));
+        wire.markers = vec![".ssh/id_rsa".into()];
+        assert!(wire.validate().is_err());
+        wire.markers = vec![".git".into(); MAX_WORKSPACE_MARKERS + 1];
+        assert!(wire.validate().is_err());
+        let mut wire = entry("/home/dev/repo");
+        wire.canonical_path = "../etc".into();
+        assert!(wire.validate().is_err());
+        let mut wire = entry("/home/dev/repo");
+        wire.host_workspace_key = Some(String::new());
+        assert!(wire.validate().is_err());
+        let mut wire = entry("/home/dev/repo");
+        wire.host_workspace_key = Some("k".repeat(129));
+        assert!(wire.validate().is_err());
+    }
+}
+
 /// Deterministic JSON used for digesting protocol objects. Object map ordering is
 /// canonical; callers must not digest pretty-printed HTTP bytes interchangeably.
 pub fn to_canonical_json<T: Serialize>(value: &T) -> ProtocolResult<Vec<u8>> {
@@ -502,4 +923,71 @@ fn validate_json_unique_members(json: &[u8]) -> ProtocolResult<()> {
     deserializer
         .end()
         .map_err(|error| ProtocolError::Encoding(error.to_string()))
+}
+
+#[cfg(test)]
+mod detected_acp_agent_tests {
+    use super::*;
+
+    fn agent(key: &str, harness: &str) -> DetectedAcpAgentWire {
+        DetectedAcpAgentWire {
+            agent_key: key.into(),
+            harness_kind: harness.into(),
+            binary_found: true,
+            enabled_worker_id: None,
+        }
+    }
+
+    #[test]
+    fn detected_agent_round_trips_and_rejects_unknown_fields() {
+        let wire = DetectedAcpAgentWire {
+            agent_key: "dsh".into(),
+            harness_kind: "acp:dsh".into(),
+            binary_found: true,
+            enabled_worker_id: Some("acp-dsh".into()),
+        };
+        assert_eq!(wire.validate(), Ok(()));
+        let json = serde_json::to_value(&wire).unwrap();
+        assert_eq!(json["agent_key"], "dsh");
+        assert_eq!(json["harness_kind"], "acp:dsh");
+        assert_eq!(json["enabled_worker_id"], "acp-dsh");
+        let parsed: DetectedAcpAgentWire = serde_json::from_value(json.clone()).unwrap();
+        assert_eq!(parsed, wire);
+        let mut unknown = json;
+        unknown["binary_path"] = serde_json::json!("/usr/local/bin/dsh");
+        assert!(serde_json::from_value::<DetectedAcpAgentWire>(unknown).is_err());
+    }
+
+    #[test]
+    fn detected_agent_omits_absent_enabled_worker_and_validates_bounds() {
+        let json = serde_json::to_value(agent("gemini", "acp:gemini")).unwrap();
+        assert!(json.get("enabled_worker_id").is_none());
+        assert_eq!(agent("gemini", "acp:gemini").validate(), Ok(()));
+        for key in DETECTED_ACP_AGENT_KEYS {
+            let harness = format!("acp:{key}");
+            assert_eq!(agent(key, &harness).validate(), Ok(()));
+        }
+    }
+
+    #[test]
+    fn detected_agent_rejects_paths_unknown_harness_and_bad_worker_ids() {
+        for bad in [
+            agent("/usr/local/bin/dsh", "acp:dsh"),
+            agent("", "acp:dsh"),
+            agent("a".repeat(MAX_AGENT_KEY_CHARS + 1).as_str(), "acp:dsh"),
+            agent("DSH", "acp:dsh"),
+            agent("dsh", "dsh"),
+            agent("dsh", "acp:"),
+            agent("dsh", "acp:dsh with space"),
+        ] {
+            assert!(bad.validate().is_err(), "{bad:?} must be rejected");
+        }
+        let mut bad_worker = agent("dsh", "acp:dsh");
+        bad_worker.enabled_worker_id = Some("bad worker id".into());
+        assert!(bad_worker.validate().is_err());
+        let mut empty_worker = agent("dsh", "acp:dsh");
+        empty_worker.enabled_worker_id = Some(String::new());
+        assert!(empty_worker.validate().is_err());
+        assert_eq!(MAX_DETECTED_ACP_AGENTS, 16);
+    }
 }

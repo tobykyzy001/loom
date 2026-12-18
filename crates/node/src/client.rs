@@ -7,11 +7,35 @@ use serde_json::{json, Value};
 use std::time::Duration;
 use uuid::Uuid;
 
+/// Precise classification of an authentication/authorization failure.
+/// Risk R2: only a node-level revocation (`401` or a node-level `403` code)
+/// may trigger whole-host self-stop and token erasure. A single-assignment
+/// `403 stale_lease` / `assignment_owner` / `artifact_lineage` is fenced work
+/// that must stay isolated to its own Outbox item.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AuthFailureKind {
+    /// The exact node installation was revoked or is not active:
+    /// any HTTP 401, or a 403 whose error code is a node-level code.
+    InstallationRevoked { code: Option<String> },
+    /// A 403 that fences one assignment only; the node itself is intact.
+    AssignmentFenced { code: Option<String> },
+    /// Not an auth/authorization failure (network, 5xx, validation, ...).
+    Other,
+}
+
+/// Fixed set of 403 error codes that mean "this exact node installation is no
+/// longer an active participant", as opposed to per-assignment fencing.
+pub const NODE_LEVEL_FORBIDDEN_CODES: [&str; 3] = ["heartbeat_inactive", "node_revoked", "unauthorized"];
+
 #[derive(Debug)]
 pub struct HttpError {
     pub status: Option<StatusCode>,
     pub message: String,
     pub retryable: bool,
+    /// Error code echoed by the coordinator envelope, if any.
+    pub code: Option<String>,
+    /// Precise node-revocation vs single-assignment fencing classification.
+    pub auth_kind: AuthFailureKind,
 }
 impl std::fmt::Display for HttpError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -127,6 +151,27 @@ impl NodeClient {
         status: NodeStatus,
         project_roots: Value,
     ) -> Result<Value> {
+        let payload = HeartbeatPayload {
+            project_roots,
+            discovered_workspaces: Vec::new(),
+            detected_agents: Vec::new(),
+            acp_workers: Vec::new(),
+        };
+        self.heartbeat_payload(identity, status, &payload).await
+    }
+
+    /// Phase 2 heartbeat: the deterministic default Worker plus every enabled
+    /// ACP Worker snapshot, optional read-only `discovered_workspaces` and
+    /// `detected_agents`. Legacy fields stay byte-compatible when empty.
+    pub async fn heartbeat_payload(
+        &self,
+        identity: &Identity,
+        status: NodeStatus,
+        payload: &HeartbeatPayload,
+    ) -> Result<Value> {
+        let default = worker(status);
+        let mut workers = vec![default];
+        workers.extend(payload.acp_workers.iter().cloned());
         let envelope = NodeEnvelope {
             protocol: Default::default(),
             node_id: loom_protocol::NodeId::parse(identity.node_id.clone())?,
@@ -137,13 +182,26 @@ impl NodeClient {
             sent_at: Some(chrono::Utc::now()),
             payload: loom_protocol::Heartbeat {
                 status,
-                workers: vec![worker(status)],
+                workers: workers.clone(),
             },
         };
         let mut body = serde_json::to_value(envelope)?;
         body["capabilities"] = serde_json::to_value(capabilities())?;
-        body["workers"] = serde_json::to_value(vec![worker(status)])?;
-        body["inventory"] = json!({"project_roots":project_roots,"harness_kind":"bare-rust-deterministic","source":"host_operator_explicit_config","observed_at":chrono::Utc::now()});
+        body["workers"] = serde_json::to_value(&workers)?;
+        let mut inventory = json!({
+            "project_roots": payload.project_roots,
+            "harness_kind": "bare-rust-deterministic",
+            "source": "host_operator_explicit_config",
+            "observed_at": chrono::Utc::now()
+        });
+        if !payload.discovered_workspaces.is_empty() {
+            inventory["discovered_workspaces"] =
+                serde_json::to_value(&payload.discovered_workspaces)?;
+        }
+        if !payload.detected_agents.is_empty() {
+            inventory["detected_agents"] = serde_json::to_value(&payload.detected_agents)?;
+        }
+        body["inventory"] = inventory;
         self.request("/api/v1/nodes/heartbeat", body, Some(identity.token()?), 15)
             .await
     }
@@ -310,6 +368,49 @@ impl NodeClient {
         .await
     }
 
+    /// Report one bounded, sanitized activity summary (and optional incremental
+    /// budget usage) to `/api/v1/nodes/events`. The caller is responsible for
+    /// never including raw tool input, thought text or secrets in `summary`.
+    pub async fn event(
+        &self,
+        identity: &Identity,
+        assignment: &crate::wire::Assignment,
+        kind: &str,
+        summary: &str,
+        usage: Option<&loom_protocol::BudgetUsage>,
+    ) -> Result<Value> {
+        if summary.is_empty() || summary.len() > 8000 {
+            bail!("activity summary must be a bounded nonempty string");
+        }
+        let mut body = assignment.envelope(
+            &Uuid::new_v4().to_string(),
+            &identity.node_id,
+            &identity.installation_id,
+        );
+        body.insert("ticket_id".into(), json!(assignment.ticket_id));
+        body.insert("assignment_id".into(), json!(assignment.id));
+        body.insert("lease_epoch".into(), json!(assignment.lease_epoch));
+        body.insert("sender".into(), json!("worker"));
+        body.insert("kind".into(), json!(kind.chars().take(40).collect::<String>()));
+        body.insert("activity".into(), json!(summary.chars().take(8000).collect::<String>()));
+        body.insert("content".into(), json!(summary.chars().take(8000).collect::<String>()));
+        if let Some(usage) = usage {
+            body.insert("usage".into(), serde_json::to_value(usage)?);
+        }
+        let response: Value = self
+            .request(
+                "/api/v1/nodes/events",
+                Value::Object(body),
+                Some(identity.token()?),
+                15,
+            )
+            .await?;
+        if response.get("accepted").and_then(Value::as_bool) != Some(true) {
+            bail!("coordinator did not accept the activity event");
+        }
+        Ok(response)
+    }
+
     pub(crate) async fn issue_direct_offer(
         &self,
         identity: &Identity,
@@ -345,6 +446,8 @@ impl NodeClient {
                         status: http.status,
                         message: "direct offer/scope was not currently authorized".into(),
                         retryable: false,
+                        code: http.code.clone(),
+                        auth_kind: http.auth_kind.clone(),
                     }
                     .into();
                 }
@@ -389,6 +492,8 @@ impl NodeClient {
             status: error.status(),
             message: sanitize_http_error("coordinator request failed", &error),
             retryable: true,
+            code: None,
+            auth_kind: AuthFailureKind::Other,
         })?;
         let status = response.status();
         // reqwest's bytes limit is bounded after headers and errors are sanitized;
@@ -397,12 +502,16 @@ impl NodeClient {
             status: Some(status),
             message: sanitize_http_error("cannot read coordinator response", &error),
             retryable: true,
+            code: None,
+            auth_kind: AuthFailureKind::Other,
         })?;
         if bytes.len() > 2 * 1024 * 1024 {
             bail!(HttpError {
                 status: Some(status),
                 message: "coordinator response exceeds 2 MiB".to_owned(),
-                retryable: false
+                retryable: false,
+                code: None,
+                auth_kind: AuthFailureKind::Other,
             });
         }
         let value: Value = if bytes.is_empty() {
@@ -412,6 +521,8 @@ impl NodeClient {
                 status: Some(status),
                 message: "coordinator response is not JSON".to_owned(),
                 retryable: status.is_server_error(),
+                code: None,
+                auth_kind: AuthFailureKind::Other,
             })?
         };
         if !status.is_success() {
@@ -419,6 +530,7 @@ impl NodeClient {
             let message = value["error"]["message"]
                 .as_str()
                 .unwrap_or("coordinator rejected request");
+            let auth_kind = classify_auth_failure(status, code);
             return Err(HttpError {
                 status: Some(status),
                 message: format!(
@@ -434,11 +546,23 @@ impl NodeClient {
                     // Assignment, instead of holding its Report forever and
                     // letting an unrelated pending stop take the recovery order.
                     || code == "assignment_unadmitted",
+                code: (code != "http_error").then(|| code.to_owned()),
+                auth_kind,
             }
             .into());
         }
         Ok(value)
     }
+}
+
+/// One heartbeat's optional discovery + ACP Worker snapshots. Empty vectors
+/// serialize exactly like the legacy bare deterministic heartbeat.
+#[derive(Clone, Debug, Default)]
+pub struct HeartbeatPayload {
+    pub project_roots: Value,
+    pub discovered_workspaces: Vec<loom_protocol::DiscoveredWorkspaceWire>,
+    pub detected_agents: Vec<loom_protocol::DetectedAcpAgentWire>,
+    pub acp_workers: Vec<WorkerSnapshot>,
 }
 
 pub fn capabilities() -> Vec<Capability> {
@@ -469,6 +593,29 @@ pub fn worker(status: NodeStatus) -> WorkerSnapshot {
         supported_effects: vec!["file.replace".to_owned()],
     }
 }
+/// Classify one failed HTTP response. A node-level revocation is exactly HTTP
+/// 401 or a 403 bearing a node-level code. Any other 403 (for example
+/// `stale_lease`, `assignment_owner`, `artifact_lineage`, `project_scope`) is
+/// per-assignment fencing and must never erase the token or stop the host.
+pub fn classify_auth_failure(status: StatusCode, code: &str) -> AuthFailureKind {
+    if status == StatusCode::UNAUTHORIZED {
+        return AuthFailureKind::InstallationRevoked {
+            code: (code != "http_error").then(|| code.to_owned()),
+        };
+    }
+    if status == StatusCode::FORBIDDEN {
+        if NODE_LEVEL_FORBIDDEN_CODES.contains(&code) {
+            return AuthFailureKind::InstallationRevoked {
+                code: Some(code.to_owned()),
+            };
+        }
+        return AuthFailureKind::AssignmentFenced {
+            code: (code != "http_error").then(|| code.to_owned()),
+        };
+    }
+    AuthFailureKind::Other
+}
+
 fn sanitize_http_error(prefix: &str, error: &reqwest::Error) -> String {
     let kind = if error.is_timeout() {
         "timed out"

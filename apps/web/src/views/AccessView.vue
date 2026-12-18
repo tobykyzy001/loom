@@ -58,7 +58,7 @@ function reviewGrant() {
 .access-view .grant-item-heading code { display: block; max-width: 100%; margin-top: 2px; color: var(--text-tertiary, var(--faint)); font-family: var(--font-mono, var(--mono)); font-size: 11px; line-height: 1.45; overflow-wrap: anywhere; word-break: break-all; }
 .access-view .projects-toolbar .button { font-size: 13px; }
 .access-view .count-pill { font-size: 12px; }
-.access-view .grant-form { padding: 20px; border-color: var(--border-subtle, var(--line)); border-radius: var(--radius-lg, 12px); }
+.access-view .grant-form { padding: var(--card-padding); }
 .access-view .grant-form h3 { color: var(--text-primary, var(--ink)); font-size: 16px; font-weight: 600; }
 .access-view .grant-form form { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; margin-top: 16px; }
 .access-view .grant-form .field { min-width: 0; margin: 0; }
@@ -74,7 +74,7 @@ function reviewGrant() {
 .access-view .grant-form .modal-actions { grid-column: 1 / -1; margin-top: 0; }
 .access-view .grant-form .modal-actions .button { font-size: 13px; }
 .access-view .grant-list { gap: 12px; }
-.access-view .grant-item { padding: 20px; border-color: var(--border-subtle, var(--line)); border-radius: var(--radius-lg, 12px); box-shadow: var(--shadow-xs, 0 1px 2px rgba(17, 24, 39, .04)); }
+.access-view .grant-item { padding: var(--card-padding); }
 .access-view .grant-item-heading { align-items: flex-start; }
 .access-view .grant-symbol { width: 38px; height: 38px; color: var(--text-secondary, var(--muted)); background: var(--neutral-bg, #f3f4f6); border: 1px solid var(--border-subtle, var(--line)); border-radius: var(--radius-md, 8px); flex-shrink: 0; }
 .access-view .grant-item-heading h3 { color: var(--text-primary, var(--ink)); font-size: 15px; font-weight: 600; line-height: 1.4; overflow-wrap: anywhere; }
@@ -103,8 +103,6 @@ function reviewGrant() {
 .access-view .form-error { font-size: 12px; }
 @media (max-width: 680px) {
   .access-view .grant-form form { grid-template-columns: minmax(0, 1fr); }
-  .access-view .grant-form { padding: 18px; }
-  .access-view .grant-item { padding: 18px; }
   .access-view .grant-item-heading { flex-wrap: wrap; }
   .access-view .grant-scope { padding-left: 0; }
   .access-view .grant-item-bottom { align-items: flex-start; }

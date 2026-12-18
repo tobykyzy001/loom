@@ -1,13 +1,16 @@
 //! Authenticated Loom control plane with a durable single-writer store.
 #![forbid(unsafe_code)]
 pub mod api;
+pub mod capability_router;
 pub mod code_evidence;
 mod command;
 mod credential_ref;
 mod direct_offer;
+pub mod dispatch;
 mod install_plan;
 pub mod inventory;
 pub mod inventory_probe;
+pub mod llm_brain;
 mod maintenance;
 mod model_inventory;
 mod model_observation;
@@ -20,6 +23,7 @@ pub mod pipeline;
 pub mod planner;
 mod skill_replay;
 pub mod source_events;
+pub mod ssh_deployment;
 mod source_work;
 pub(crate) mod store;
 
@@ -645,7 +649,7 @@ mod skill_replay_regressions {
             .conn()
             .query_row("PRAGMA user_version", [], |row| row.get(0))
             .unwrap();
-        assert_eq!(version, 17);
+        assert_eq!(version, crate::store::CURRENT_SCHEMA_VERSION);
         assert!(store
             .query("SELECT * FROM skill_replays", [])
             .unwrap()

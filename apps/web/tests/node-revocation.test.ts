@@ -30,6 +30,7 @@ async function setup(fixture: { revoke?: Response | Promise<Response>; nodes?: R
     }
     if (method === 'GET' && path === '/api/v1/nodes') return fixture.nodes ?? json({ nodes: [revokedNode] })
     if (method === 'GET' && path.endsWith('/memories')) return json({ memories: [] })
+    if (method === 'GET' && path === '/api/v1/memory-suggestions') return json({ suggestions: [] })
     if (method === 'GET' && path.endsWith('/grants')) return json({ grants: [] })
     if (method === 'GET' && path.endsWith('/candidates')) return json([])
     return failure(500)

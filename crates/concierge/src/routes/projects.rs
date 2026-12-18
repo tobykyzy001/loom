@@ -413,6 +413,16 @@ pub(crate) async fn probe_project(
         .as_str()
         .ok_or_else(|| ApiError::bad("Stored project root is invalid"))?
         .to_owned();
+    // A project adopted from a remote host's discovered workspaces stores the
+    // target host's canonical path. The coordinator's own filesystem cannot
+    // probe it, and running local `git` here would fabricate facts about the
+    // wrong machine, so refuse explicitly instead.
+    if before["origin_node_id"].as_str().is_some_and(|origin| !origin.is_empty()) {
+        return Err(ApiError::conflict(
+            "remote_host_probe_unsupported",
+            "This project was adopted from a host-discovered workspace; the coordinator cannot probe the remote host's local path. It is observed through the node's heartbeats instead.",
+        ));
+    }
     let p = tokio::task::spawn_blocking(move || project_probe(Path::new(&root)))
         .await
         .map_err(|_| {

@@ -39,10 +39,7 @@ const openCount = computed(() => props.tickets.filter(t => t.status === 'waiting
 .ticket-list.card {
   min-width: 0;
   margin-top: 28px;
-  padding: 20px 20px 0;
-  border-color: var(--border-subtle, var(--line));
-  border-radius: var(--radius-lg, 12px);
-  box-shadow: var(--shadow-xs, 0 1px 2px rgba(17, 24, 39, .04));
+  padding: var(--card-padding) var(--card-padding) 0;
   overflow: hidden;
 }
 .list-title .eyebrow { color: var(--text-tertiary, var(--faint)); font-size: 12px; line-height: 1.45; }
@@ -99,14 +96,15 @@ const openCount = computed(() => props.tickets.filter(t => t.status === 'waiting
 }
 .ticket-item {
   min-width: 0;
-  padding: 12px;
-  border: 1px solid var(--border-subtle, var(--line));
-  border-radius: var(--radius-md, 8px);
-  background: var(--bg-surface, #fff);
+  padding: var(--card-padding-compact);
+  border: 1px solid var(--card-border);
+  border-radius: var(--card-radius);
+  background: var(--card-bg);
+  box-shadow: var(--card-shadow);
   transition: background-color .15s, border-color .15s, box-shadow .15s;
 }
-.ticket-item:hover { background: var(--bg-hover, #f1f3f6); border-color: var(--border-strong, #d1d5db); }
-.ticket-item.current { background: var(--bg-active, #eef2ff); border-color: var(--brand-border, #c7d2fe); box-shadow: inset 3px 0 0 var(--brand, var(--purple)); }
+.ticket-item:hover { background: var(--bg-hover, #f1f3f6); border-color: var(--card-border-hover); }
+.ticket-item.current { background: var(--bg-subtle); border-color: var(--card-border-hover); box-shadow: var(--card-shadow); }
 .ticket-item-top { min-width: 0; gap: 10px; }
 .ticket-item-top .status-badge {
   padding: 3px 8px;
@@ -133,11 +131,11 @@ const openCount = computed(() => props.tickets.filter(t => t.status === 'waiting
 .list-bottom { padding: 13px 0; color: var(--text-tertiary, var(--faint)); font-size: 12px; line-height: 1.5; }
 .list-bottom .secured-dot { background: var(--success-dot, #10b981); }
 @media (max-width: 680px) {
-  .ticket-list.card { margin-top: 24px; padding: 16px 14px 0; }
+  .ticket-list.card { margin-top: 24px; padding: var(--card-padding-compact) var(--card-padding-compact) 0; }
   .task-filters { gap: 5px; }
   .filter-tab { padding-inline: 9px; font-size: 13px; }
   .ticket-scroll { max-height: 520px; }
-  .ticket-item { padding: 12px 10px; }
+  .ticket-item { padding: var(--card-padding-compact); }
   .ticket-item-meta { flex-wrap: wrap; }
 }
 </style>

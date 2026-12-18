@@ -1,5 +1,5 @@
 use crate::binding::{prepare_owned_directory, Bindings};
-use crate::client::NodeClient;
+use crate::client::{HeartbeatPayload, NodeClient};
 use crate::executor;
 use crate::identity::Identity;
 use crate::state::StateStore;
@@ -26,6 +26,45 @@ pub struct NodeOptions {
     pub enrollment_code: Option<String>,
     /// Explicit origin Node ID to numeric loopback listener; default denies direct input.
     pub direct_peers: std::collections::BTreeMap<String, String>,
+    /// Read-only scan roots for `discovered_workspaces`; never execution authority.
+    pub workspace_scan_roots: Vec<PathBuf>,
+    /// `--offline-exit-after-days` limit; `None` disables the watchdog.
+    pub offline_exit_after_seconds: Option<u64>,
+    /// Explicitly enabled ACP Agent profiles (workers[] snapshots only in 2A).
+    pub acp_agents: Vec<crate::config::AcpAgentConfig>,
+    /// Whether to probe `PATH` for candidate ACP CLIs (`detected_agents`).
+    pub probe_acp_agents: bool,
+    /// Empty ACP session reclamation threshold reserved for the ACP driver.
+    pub acp_idle_ttl_seconds: u64,
+}
+
+impl NodeOptions {
+    /// Convenience constructor preserving every legacy field with Phase 2
+    /// defaults (no scan roots, 7-day watchdog, no ACP agents, probe enabled).
+    pub fn new(
+        coordinator: String,
+        state_dir: PathBuf,
+        artifact_dir: PathBuf,
+        bindings: Bindings,
+        wait_seconds: u64,
+        enrollment_code: Option<String>,
+        direct_peers: std::collections::BTreeMap<String, String>,
+    ) -> Self {
+        Self {
+            coordinator,
+            state_dir,
+            artifact_dir,
+            bindings,
+            wait_seconds,
+            enrollment_code,
+            direct_peers,
+            workspace_scan_roots: Vec::new(),
+            offline_exit_after_seconds: Some(7 * 86_400),
+            acp_agents: Vec::new(),
+            probe_acp_agents: true,
+            acp_idle_ttl_seconds: crate::config::DEFAULT_ACP_IDLE_TTL_SECONDS,
+        }
+    }
 }
 
 pub struct LocalNodeRunner {
@@ -37,9 +76,74 @@ pub struct LocalNodeRunner {
     identity: Identity,
     state: StateStore,
     last_heartbeat: Instant,
+    authority: crate::scanner::NodeWorkspaceAuthority,
+    scanner: crate::scanner::WorkspaceScanner,
+    watchdog: crate::lifecycle::OfflineWatchdog,
+    guard: crate::lifecycle::RevocationGuard,
+    /// Node-level stop observed during a tick; the caller exits with its code.
+    stop: Option<crate::lifecycle::LifecycleStop>,
+    /// On-demand ACP Agent process pool (zero resident processes when idle).
+    acp_pool: crate::acp::AcpPool,
 }
 
-#[derive(Clone, Debug)]
+struct DiscoverySnapshot {
+    workspaces: Vec<loom_protocol::DiscoveredWorkspaceWire>,
+    detected_agents: Vec<loom_protocol::DetectedAcpAgentWire>,
+    acp_workers: Vec<loom_protocol::WorkerSnapshot>,
+}
+
+/// Build the exact `WorkerSnapshot` for every explicitly enabled ACP Agent
+/// profile. A missing local executable degrades that Worker to `degraded`
+/// without enabling a Grant. The ACP stdio driver arrives in Slice 2C; this
+/// split keeps heartbeat discovery honest about what is actually enabled.
+fn enabled_acp_workers(agents: &[crate::config::AcpAgentConfig]) -> Vec<loom_protocol::WorkerSnapshot> {
+    let mut workers = Vec::new();
+    for agent in agents {
+        if !agent.enabled {
+            continue;
+        }
+        let executable_present = std::path::Path::new(&agent.command).is_file()
+            || crate::config::find_executable_on_path(&agent.command).is_some();
+        let status = if executable_present {
+            NodeStatus::Online
+        } else {
+            NodeStatus::Degraded
+        };
+        let Ok(worker_id) = loom_protocol::WorkerId::parse(agent.worker_id.clone()) else {
+            continue;
+        };
+        let Ok(harness) = loom_protocol::HarnessKind::parse(agent.harness_kind.clone()) else {
+            continue;
+        };
+        let Ok(profile) = loom_protocol::ProfileId::parse(agent.profile_id.clone()) else {
+            continue;
+        };
+        let mut capabilities = vec![loom_protocol::Capability {
+            ticket_kind: loom_protocol::TicketKind::AcpAgentTurn,
+            permission: loom_protocol::Permission::Read,
+        }];
+        let mut supported_effects = Vec::new();
+        if agent.allow_write {
+            capabilities.push(loom_protocol::Capability {
+                ticket_kind: loom_protocol::TicketKind::AcpAgentEdit,
+                permission: loom_protocol::Permission::Write,
+            });
+            supported_effects = vec!["acp.write".to_owned(), "file.write".to_owned()];
+        }
+        workers.push(loom_protocol::WorkerSnapshot {
+            worker_id,
+            harness_kind: harness,
+            profile_id: profile,
+            status,
+            capabilities,
+            observed_at: chrono::Utc::now(),
+            supported_effects,
+        });
+    }
+    workers
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum TickStatus {
     Idle,
     Enrolled,
@@ -127,8 +231,8 @@ impl LocalNodeRunner {
         if !(1..=15).contains(&options.wait_seconds) {
             bail!("poll wait must be within [1,15] seconds");
         }
-        if options.bindings.is_empty() {
-            bail!("at least one explicit project-root mapping is required; cwd is never used as a project");
+        if options.bindings.is_empty() && options.workspace_scan_roots.is_empty() {
+            bail!("at least one explicit project-root mapping or workspace scan root is required; cwd is never used as a project");
         }
         let state_dir = prepare_owned_directory(&options.state_dir, "node state directory")?;
         let artifact_dir =
@@ -136,10 +240,42 @@ impl LocalNodeRunner {
         options
             .bindings
             .validate_separated_from(&state_dir, &artifact_dir)?;
+        // Validate every scan root against filesystem roots, system directories
+        // and the owned state/artifact storage before any use.
+        let mut scan_roots = Vec::new();
+        for root in &options.workspace_scan_roots {
+            scan_roots.push(crate::scanner::validate_scan_root(
+                root,
+                &state_dir,
+                &artifact_dir,
+            )?);
+        }
+        if scan_roots.len() > crate::scanner::MAX_SCAN_ROOTS {
+            bail!("at most {} workspace scan roots may be configured", crate::scanner::MAX_SCAN_ROOTS);
+        }
         let _state_lock = Self::acquire_state_lock(&state_dir)?;
         let identity = Identity::open(&state_dir)?;
         let state = StateStore::open(&state_dir)?;
         let client = NodeClient::new(&options.coordinator)?;
+        let mut authority =
+            crate::scanner::NodeWorkspaceAuthority::new(options.bindings.clone());
+        let mut scanner = crate::scanner::WorkspaceScanner::new(
+            scan_roots.clone(),
+            state_dir.clone(),
+            artifact_dir.clone(),
+        );
+        // Prime the discovered candidate set once at startup so an Assignment
+        // for a previously adopted workspace can be verified immediately.
+        if !scan_roots.is_empty() {
+            let observed = scanner.fresh_scan(Instant::now()).to_vec();
+            authority.set_discovered_candidates(observed.iter());
+        }
+        let scan_roots = scan_roots;
+        let mut options = options;
+        options.workspace_scan_roots = scan_roots;
+        let watchdog = crate::lifecycle::OfflineWatchdog::new(options.offline_exit_after_seconds);
+        let acp_pool =
+            crate::acp::AcpPool::new(&options.acp_agents, options.acp_idle_ttl_seconds);
         Ok(Self {
             _state_lock,
             options,
@@ -147,7 +283,97 @@ impl LocalNodeRunner {
             identity,
             state,
             last_heartbeat: Instant::now() - Duration::from_secs(60 * 60),
+            authority,
+            scanner,
+            watchdog,
+            guard: crate::lifecycle::RevocationGuard::new(),
+            stop: None,
+            acp_pool,
         })
+    }
+
+    /// Shared ACP process pool (diagnostics/tests).
+    pub fn acp_pool(&self) -> &crate::acp::AcpPool {
+        &self.acp_pool
+    }
+
+    /// Reclaim ACP sessions idle beyond the configured TTL. Called from the
+    /// heartbeat / idle cycle.
+    pub async fn reap_idle_acp(&mut self) -> usize {
+        self.acp_pool.reap_idle(Instant::now()).await
+    }
+
+    /// Reclaim every idle ACP session. Called on offline-timeout (75),
+    /// revocation self-stop (78) and node shutdown.
+    pub async fn shutdown_acp(&self) {
+        self.acp_pool.shutdown_all().await;
+    }
+
+    /// The last node-level lifecycle stop observed (exit 75 or 78), if any.
+    pub fn stop_reason(&self) -> Option<&crate::lifecycle::LifecycleStop> {
+        self.stop.as_ref()
+    }
+
+    /// Startup gate: refuse to run a node that was already decommissioned.
+    /// Called by the binary before any network work; tests may call it directly.
+    pub fn startup_disposition(&self) -> crate::lifecycle::StartupDisposition {
+        crate::lifecycle::startup_disposition(
+            &self.state,
+            self.options.enrollment_code.is_some(),
+        )
+    }
+
+    /// Refresh the discovered candidate set from the shared scanner cache and
+    /// return the heartbeat discovery fields.
+    fn refresh_discovery(&mut self) -> Result<DiscoverySnapshot> {
+        let workspaces = self
+            .scanner
+            .inventory(Instant::now(), &self.options.bindings);
+        self.authority.set_discovered_candidates(workspaces.iter());
+        let detected_agents = if self.options.probe_acp_agents {
+            crate::config::probe_acp_agents(&self.options.acp_agents)
+        } else {
+            Vec::new()
+        };
+        let acp_workers = enabled_acp_workers(&self.options.acp_agents);
+        Ok(DiscoverySnapshot {
+            workspaces,
+            detected_agents,
+            acp_workers,
+        })
+    }
+
+    fn heartbeat_request(&mut self, _status: NodeStatus) -> Result<HeartbeatPayload> {
+        let discovery = self.refresh_discovery()?;
+        let mut project_roots = self.options.bindings.inventory();
+        // Explicit bindings only; adopted roots are declared by the Concierge
+        // from verified discovered_workspaces, not fabricated locally.
+        if !project_roots.is_object() {
+            project_roots = serde_json::Map::new().into();
+        }
+        let _ = &mut project_roots;
+        Ok(HeartbeatPayload {
+            project_roots,
+            discovered_workspaces: discovery.workspaces,
+            detected_agents: discovery.detected_agents,
+            acp_workers: discovery.acp_workers,
+        })
+    }
+
+    /// Observe a client failure: a node-level revocation stops the node, while
+    /// a single-assignment fence is returned unchanged for local isolation.
+    fn observe_failure(&mut self, error: &anyhow::Error) -> Option<crate::lifecycle::LifecycleStop> {
+        let http = error.downcast_ref::<crate::client::HttpError>()?;
+        let stop = self.guard.observe(&http.auth_kind)?;
+        if let crate::lifecycle::LifecycleStop::Revoked { .. } = stop {
+            if let Err(apply) =
+                crate::lifecycle::RevocationGuard::apply_revoked_stop(&mut self.state, &mut self.identity)
+            {
+                eprintln!("loom-node could not persist revocation self-stop: {apply:#}");
+            }
+        }
+        self.stop = Some(stop.clone());
+        Some(stop)
     }
 
     pub fn node_id(&self) -> &str {
@@ -181,15 +407,28 @@ impl LocalNodeRunner {
             self.client
                 .enroll(&mut self.identity, code, self.options.bindings.inventory())
                 .await?;
+            self.record_contact();
         }
-        let response = self
+        let payload = self.heartbeat_request(NodeStatus::Online)?;
+        let response = match self
             .client
-            .heartbeat_with_roots(
-                &self.identity,
-                NodeStatus::Online,
-                self.options.bindings.inventory(),
-            )
-            .await?;
+            .heartbeat_payload(&self.identity, NodeStatus::Online, &payload)
+            .await
+        {
+            Ok(response) => response,
+            Err(error) => {
+                if self.observe_failure(&error).is_none() {
+                    // An unreachable/unauthorized-failing first contact is
+                    // checked against the persisted offline anchor too.
+                    self.check_watchdog();
+                }
+                if self.stop.is_some() {
+                    self.acp_pool.shutdown_all().await;
+                }
+                return Err(error);
+            }
+        };
+        self.record_contact();
         self.state.data.heartbeat_at = Some(chrono::Utc::now().to_rfc3339());
         self.state.flush()?;
         // Wait for the normal poll below before transporting completed evidence.
@@ -206,35 +445,100 @@ impl LocalNodeRunner {
     }
 
     pub async fn heartbeat(&mut self) -> Result<()> {
-        self.client
-            .heartbeat_with_roots(
-                &self.identity,
-                NodeStatus::Online,
-                self.options.bindings.inventory(),
-            )
-            .await?;
+        let payload = self.heartbeat_request(NodeStatus::Online)?;
+        match self
+            .client
+            .heartbeat_payload(&self.identity, NodeStatus::Online, &payload)
+            .await
+        {
+            Ok(_) => {}
+            Err(error) => {
+                if self.observe_failure(&error).is_none() {
+                    self.check_watchdog();
+                }
+                if self.stop.is_some() {
+                    self.acp_pool.shutdown_all().await;
+                }
+                return Err(error);
+            }
+        }
+        self.record_contact();
         self.state.data.heartbeat_at = Some(chrono::Utc::now().to_rfc3339());
         self.last_heartbeat = Instant::now();
+        // Idle cycle: reclaim ACP sessions past the Idle TTL.
+        let _ = self.acp_pool.reap_idle(Instant::now()).await;
         self.state.flush()
+    }
+
+    /// Record one authenticated successful Concierge response, advancing the
+    /// offline watchdog anchor (and clearing any prior offline-timeout marker).
+    fn record_contact(&mut self) {
+        if let Err(error) = self.state.record_successful_contact(chrono::Utc::now()) {
+            eprintln!("loom-node could not persist last_successful_contact_at: {error:#}");
+        }
+    }
+
+    /// Evaluate the offline watchdog against the persisted anchor.
+    fn check_watchdog(&mut self) -> Option<crate::lifecycle::LifecycleStop> {
+        if let Some(stop) = self.watchdog.check(&self.state, chrono::Utc::now()) {
+            if let Err(error) = crate::lifecycle::RevocationGuard::apply_offline_stop(&mut self.state) {
+                eprintln!("loom-node could not persist offline timeout: {error:#}");
+            }
+            self.stop = Some(stop.clone());
+            return Some(stop);
+        }
+        None
     }
 
     async fn heartbeat_if_due(&mut self) -> Result<()> {
         if self.last_heartbeat.elapsed() >= Duration::from_secs(15) {
             self.heartbeat().await?;
+        } else {
+            // Even without a due heartbeat, reclaim idle ACP sessions.
+            let _ = self.acp_pool.reap_idle(Instant::now()).await;
         }
         Ok(())
     }
 
     pub async fn once(&mut self) -> Result<TickStatus> {
-        self.heartbeat_if_due().await?;
-        let polled = self
+        if self.check_watchdog().is_some() {
+            // Offline timeout: stop issuing new polls; the caller exits 75.
+            self.acp_pool.shutdown_all().await;
+            return Ok(TickStatus::Deferred);
+        }
+        if let Err(error) = self.heartbeat_if_due().await {
+            if self.stop.is_some() {
+                self.acp_pool.shutdown_all().await;
+                return Ok(TickStatus::Deferred);
+            }
+            return Err(error);
+        }
+        let polled = match self
             .client
             .poll(
                 &self.identity,
                 self.state.data.last_assignment_id.as_deref(),
                 self.options.wait_seconds,
             )
-            .await?;
+            .await
+        {
+            Ok(polled) => {
+                self.record_contact();
+                polled
+            }
+            Err(error) => {
+                if self.observe_failure(&error).is_some() {
+                    self.acp_pool.shutdown_all().await;
+                    return Ok(TickStatus::Deferred);
+                }
+                // A failed poll is a failed contact: re-evaluate the persisted
+                // offline anchor before giving up this cycle.
+                if self.check_watchdog().is_some() {
+                    self.acp_pool.shutdown_all().await;
+                }
+                return Err(error);
+            }
+        };
         let Some(raw) = polled.assignment else {
             return self.dispatch_outbox().await;
         };
@@ -251,7 +555,16 @@ impl LocalNodeRunner {
         let has_completion = self.state.data.completions.contains_key(&preliminary.id);
         // Before responding to cancellation, apply the same grant/binding/lease and
         // relative-path validation as execution. Intent alone is not an authorization.
-        let root = match self.options.bindings.require(&preliminary.project_id) {
+        //
+        // Two-set authority: an explicit operator binding must match exactly;
+        // otherwise the coordinator-signed Grant root must be exactly one
+        // scanned discovered workspace root (never a prefix/child/parent path).
+        let grant_project_root = raw["grant"]["project_root"].as_str();
+        let root = match self.authority.resolve_execution_root(
+            &preliminary.project_id,
+            grant_project_root,
+            raw.get("grant").is_some(),
+        ) {
             Ok(root) => root,
             Err(error) if has_completion => {
                 return Err(error.context(
@@ -260,6 +573,7 @@ impl LocalNodeRunner {
             }
             Err(error) => return self.reject_assignment(preliminary, raw, error, true).await,
         };
+        let root = root.as_path();
         let assignment = match Assignment::decode(
             &raw,
             &self.identity.node_id,
@@ -401,6 +715,14 @@ impl LocalNodeRunner {
             self.dispatch_outbox().await?;
             return Ok(TickStatus::Deferred);
         }
+        // Route ACP assignments (`acp_agent_turn` / `acp_agent_edit`) to the
+        // generic ACP v1 driver, keyed by exact `worker_id`. The deterministic
+        // `default` worker and file kinds keep the existing executor path.
+        if crate::wire::is_acp_kind(&assignment.kind) {
+            return self
+                .run_acp_assignment(assignment, &preliminary, &raw)
+                .await;
+        }
         let direct_input = if assignment.raw["artifact_input"]["direct_offer"] == json!(true)
             && raw["purpose"] != "reconcile"
         {
@@ -515,6 +837,224 @@ impl LocalNodeRunner {
                 "succeeded" if acknowledged => TickStatus::Succeeded,
                 "succeeded" => TickStatus::Deferred,
                 "cancelled" => TickStatus::Cancelled,
+                _ => TickStatus::Unknown,
+            }
+        })
+    }
+
+    /// Execute one ACP Assignment through the generic ACP v1 driver. The
+    /// Assignment was already validated by `Assignment::decode` (identity,
+    /// lease, grant digest, root binding), and `state.start` recorded it as
+    /// active. This method enforces the local worker enablement rules, spawns
+    /// on demand, persists a durable outcome and completes the ACK/outbox
+    /// transport sequence identically to the deterministic executor.
+    async fn run_acp_assignment(
+        &mut self,
+        assignment: crate::wire::Assignment,
+        _preliminary: &PreliminaryAssignment,
+        _raw: &Value,
+    ) -> Result<TickStatus> {
+        // Local Worker enablement: the targeted `worker_id` must be explicitly
+        // enabled on this node, and an `acp_agent_edit` requires the Profile's
+        // `allow_write == true`. A mismatch fails closed as a local rejection
+        // with an honest unknown Report, never a fabricated success.
+        let worker_enabled = self
+            .options
+            .acp_agents
+            .iter()
+            .any(|agent| agent.enabled && agent.worker_id == assignment.worker_id);
+        let profile_allows_write = self
+            .options
+            .acp_agents
+            .iter()
+            .find(|agent| agent.enabled && agent.worker_id == assignment.worker_id)
+            .map(|agent| agent.allow_write)
+            .unwrap_or(false);
+        let local_refusal = if !worker_enabled {
+            Some(format!(
+                "ACP worker {} is not enabled on this node; refusing to execute",
+                assignment.worker_id
+            ))
+        } else if assignment.kind == "acp_agent_edit" && !profile_allows_write {
+            Some(format!(
+                "ACP worker {} does not allow write; acp_agent_edit cannot execute",
+                assignment.worker_id
+            ))
+        } else {
+            None
+        };
+        if let Some(reason) = local_refusal {
+            // No session was spawned and no effect can exist: report `failed`
+            // (safe to retry) with a structured local refusal.
+            let effect_id = Uuid::new_v4();
+            let input_digest = crate::wire::digest_json(&json!({
+                "assignment_id": assignment.id,
+                "kind": assignment.kind,
+                "relative_path": assignment.relative_path,
+            }));
+            let mut report = assignment.envelope(
+                &Uuid::new_v4().to_string(),
+                &assignment.node_id,
+                &assignment.installation_id,
+            );
+            for key in ["requested_state", "state", "status"] {
+                report.insert(key.into(), json!("failed"));
+            }
+            report.insert("summary".into(), json!(reason));
+            report.insert("report_id".into(), json!(Uuid::new_v4()));
+            report.insert("sequence".into(), json!(1));
+            report.insert("created_at".into(), json!(chrono::Utc::now()));
+            report.insert("cancel_acknowledged".into(), json!(false));
+            report.insert("artifacts".into(), json!([]));
+            report.insert("artifact_ids".into(), json!([]));
+            report.insert(
+                "effects".into(),
+                json!([{
+                    "effect_id": effect_id,
+                    "ticket_id": assignment.ticket_id,
+                    "assignment_id": assignment.id,
+                    "node_id": assignment.node_id,
+                    "attempt": assignment.attempt,
+                    "input_digest": input_digest,
+                    "status": "unknown",
+                    "evidence": [{"kind": "acp_local_refusal", "reason": reason}],
+                    "artifacts": [],
+                }]),
+            );
+            report.insert(
+                "evidence".into(),
+                json!([{"kind": "acp_local_refusal", "reason": reason}]),
+            );
+            self.state.enqueue("report", Value::Object(report))?;
+            let completion = json!({
+                "assignment_id": assignment.id,
+                "digest": assignment.logical_digest(),
+                "state": "failed",
+                "summary": reason,
+                "artifacts": [],
+                "effects": [{"effect_id": effect_id, "status": "unknown"}],
+                "report_enqueued": true,
+                "cancel_acknowledged": false,
+            });
+            self.state.complete(&assignment.id, completion)?;
+            let _ = self
+                .client
+                .acknowledge(&self.identity, &assignment, false, "ACP Worker locally refused the Assignment")
+                .await;
+            self.state.data.last_assignment_id = Some(assignment.id.clone());
+            self.state.flush()?;
+            let delivery = self.dispatch_outbox().await?;
+            return Ok(if matches!(delivery, TickStatus::Rejected) {
+                TickStatus::Rejected
+            } else {
+                TickStatus::Deferred
+            });
+        }
+        let envelope = assignment.acp_budget_envelope()?;
+        let canonical_root =
+            crate::binding::canonical_host_root(&assignment.binding_root, "approved project root")?;
+        if canonical_root != assignment.binding_root {
+            bail!("approved project root changed before ACP execution");
+        }
+        let config = crate::acp::AcpRunConfig {
+            assignment: assignment.clone(),
+            envelope,
+            canonical_root,
+            artifact_dir: self.options.artifact_dir.clone(),
+            state_dir: self.options.state_dir.clone(),
+            pool: self.acp_pool.clone(),
+        };
+        let signal = Arc::new(AtomicBool::new(false));
+        let coordinator = RunnerCoordinator {
+            client: self.client.clone(),
+            identity: self.identity.clone(),
+            cancellation_signal: signal.clone(),
+        };
+        let outcome = {
+            let mut state = self.state.clone();
+            let cancellation_witness = signal.clone();
+            let cancel_task = tokio::spawn({
+                let client = self.client.clone();
+                let identity = self.identity.clone();
+                let assignment = assignment.clone();
+                async move {
+                    loop {
+                        tokio::time::sleep(Duration::from_millis(500)).await;
+                        if client
+                            .cancellation_for(&identity, &assignment.id, &assignment.ticket_id)
+                            .await
+                            .unwrap_or(false)
+                        {
+                            cancellation_witness.store(true, Ordering::Release);
+                            break;
+                        }
+                    }
+                }
+            });
+            let result = crate::acp::executor::run(config, &mut state, &coordinator, Some(&signal))
+                .await;
+            cancel_task.abort();
+            let outcome = match result {
+                Ok(outcome) => outcome,
+                Err(error) => {
+                    // An internal failure after `state.start` may have left a
+                    // mutating effect unconfirmed; never lose it silently.
+                    let completion = json!({
+                        "assignment_id": assignment.id,
+                        "digest": assignment.logical_digest(),
+                        "state": "unknown",
+                        "summary": format!("ACP driver failed after admission: {error}"),
+                        "artifacts": [], "effects": [], "report_enqueued": false,
+                        "cancel_acknowledged": false,
+                    });
+                    state.complete(&assignment.id, completion)?;
+                    return Err(error);
+                }
+            };
+            self.state = state;
+            outcome
+        };
+        let observed_cancellation = signal.load(Ordering::Acquire);
+        if observed_cancellation {
+            self.state.record_cancellation_race(&assignment.id)?;
+        }
+        let mut assignment = assignment;
+        assignment.cancel_requested = observed_cancellation;
+        let accepted = outcome.completion["state"] == "succeeded";
+        let acknowledged = if observed_cancellation {
+            self.client
+                .cancellation_observed(
+                    &self.identity,
+                    &assignment,
+                    "Cancellation intent observed during the ACP turn; effect outcome is reported honestly",
+                )
+                .await
+                .is_ok()
+        } else {
+            self.client
+                .acknowledge(
+                    &self.identity,
+                    &assignment,
+                    accepted,
+                    "ACP turn ended; structured outcome assigned to durable outbox",
+                )
+                .await
+                .is_ok()
+        };
+        if accepted && !acknowledged {
+            return Ok(TickStatus::Deferred);
+        }
+        self.state.data.last_assignment_id = Some(assignment.id.clone());
+        self.state.flush()?;
+        let delivery = self.dispatch_outbox().await?;
+        Ok(if matches!(delivery, TickStatus::Rejected) {
+            TickStatus::Rejected
+        } else {
+            match outcome.completion["state"].as_str().unwrap_or("unknown") {
+                "succeeded" if acknowledged => TickStatus::Succeeded,
+                "succeeded" => TickStatus::Deferred,
+                "cancelled" => TickStatus::Cancelled,
+                "failed" => TickStatus::Deferred,
                 _ => TickStatus::Unknown,
             }
         })
@@ -657,13 +1197,25 @@ impl PreliminaryAssignment {
         {
             bail!("assignment identity does not match authenticated local identity");
         }
+        let kind = required(raw, "kind")?;
+        // ACP turns treat `relative_path` as an optional focus hint; the
+        // deterministic file kinds still require it exactly.
+        let relative_path = if crate::wire::is_acp_kind(&kind) {
+            match raw.get("relative_path") {
+                None | Some(Value::Null) => String::new(),
+                Some(Value::String(path)) => path.clone(),
+                _ => bail!("relative_path must be a string or null"),
+            }
+        } else {
+            required(raw, "relative_path")?
+        };
         Ok(Self {
             id,
             project_id: required(raw, "project_id")?,
             lease_epoch: number(raw, "lease_epoch")?,
             grant_digest: required(raw, "grant_digest")?,
-            kind: required(raw, "kind")?,
-            relative_path: required(raw, "relative_path")?,
+            kind,
+            relative_path,
         })
     }
     fn logical_digest(&self) -> String {
@@ -682,4 +1234,44 @@ fn number(raw: &Value, key: &str) -> Result<u64> {
     raw[key]
         .as_u64()
         .with_context(|| format!("{key} must be an integer"))
+}
+
+/// Coordinator callbacks for the ACP executor. Bound to the exact active
+/// Assignment; never widens authority.
+struct RunnerCoordinator {
+    client: NodeClient,
+    identity: Identity,
+    cancellation_signal: Arc<AtomicBool>,
+}
+
+impl crate::acp::AcpCoordinator for RunnerCoordinator {
+    fn report_activity<'a>(
+        &'a self,
+        assignment: &'a crate::wire::Assignment,
+        kind: &'a str,
+        summary: &'a str,
+        usage: Option<&'a loom_protocol::BudgetUsage>,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = bool> + Send + 'a>> {
+        Box::pin(async move {
+            self.client
+                .event(&self.identity, assignment, kind, summary, usage)
+                .await
+                .is_ok()
+        })
+    }
+
+    fn cancellation_requested<'a>(
+        &'a self,
+        assignment: &'a crate::wire::Assignment,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = bool> + Send + 'a>> {
+        Box::pin(async move {
+            if self.cancellation_signal.load(Ordering::Acquire) {
+                return true;
+            }
+            self.client
+                .cancellation_for(&self.identity, &assignment.id, &assignment.ticket_id)
+                .await
+                .unwrap_or(false)
+        })
+    }
 }

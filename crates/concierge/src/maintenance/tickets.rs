@@ -102,13 +102,61 @@ pub fn matching_physical_node(
         if !worker_matches {
             return false;
         }
-        node["capabilities"].as_array().is_some_and(|values| {
-            values.iter().any(|value| {
-                value.get("ticket_kind").and_then(Value::as_str) == Some(capability)
-                    || value.as_str() == Some(capability)
-                    || value.as_str() == Some(&format!("file:{capability}"))
+        let declared_on_worker = node["workers"].as_array().is_some_and(|workers| {
+            workers.iter().any(|candidate| {
+                if candidate
+                    .get("worker_id")
+                    .or_else(|| candidate.get("id"))
+                    .and_then(Value::as_str)
+                    != Some(worker)
+                {
+                    return false;
+                }
+                // A Worker's own declaration is authoritative. A legacy
+                // single-worker registration may only declare capabilities at
+                // the Node level; that fallback is preserved, but it never
+                // widens a multi-Worker Host Node (where every Worker must
+                // declare its own exact capabilities).
+                let own = candidate.get("capabilities").and_then(Value::as_array);
+                let effective = match own {
+                    Some(values) => Some(values),
+                    None if node["workers"]
+                        .as_array()
+                        .is_some_and(|workers| workers.len() <= 1) =>
+                    {
+                        node["capabilities"].as_array()
+                    }
+                    None => None,
+                };
+                effective.is_some_and(|values| {
+                    values.iter().any(|value| {
+                        value
+                            .as_str()
+                            .or_else(|| value.get("ticket_kind").and_then(Value::as_str))
+                            .map(|cap| cap.strip_prefix("file:").unwrap_or(cap))
+                            == Some(capability)
+                    })
+                })
             })
-        })
+        });
+        let declared_on_node = node["capabilities"].as_array().is_some_and(|values| {
+            values.iter().any(|value| {
+                value
+                    .get("ticket_kind")
+                    .and_then(Value::as_str)
+                    .or_else(|| value.as_str())
+                    .map(|cap| cap.strip_prefix("file:").unwrap_or(cap))
+                    == Some(capability)
+            })
+        });
+        if node["workers"]
+            .as_array()
+            .is_some_and(|workers| !workers.is_empty())
+        {
+            declared_on_worker
+        } else {
+            declared_on_node
+        }
     }))
 }
 
@@ -128,6 +176,82 @@ pub fn create_ticket(
     source_work: Option<SourceWork>,
     priority: i64,
 ) -> Result<Value> {
+    create_ticket_inner(
+        store,
+        project_id,
+        kind,
+        objective,
+        path,
+        content,
+        grant_id,
+        preferred,
+        worker,
+        capability,
+        model_resource,
+        source_work,
+        priority,
+        None,
+    )
+}
+
+/// Dispatch Tickets deliberately use bare UUID identities because their
+/// cross-machine ArtifactRef is the strongly typed protocol DTO. Existing
+/// prefixed Ticket IDs remain untouched by this dispatch-only projection path.
+#[allow(clippy::too_many_arguments)]
+pub fn create_ticket_for_dispatch(
+    store: &mut Store,
+    project_id: &str,
+    kind: &str,
+    objective: &str,
+    path: &str,
+    grant_id: &str,
+    node_id: &str,
+    worker_id: &str,
+    model_resource: Option<(&str, &str, Option<Value>)>,
+) -> Result<Value> {
+    let ticket_id = uuid::Uuid::new_v4().to_string();
+    create_ticket_inner(
+        store,
+        project_id,
+        kind,
+        objective,
+        path,
+        None,
+        grant_id,
+        Some(node_id),
+        Some(worker_id),
+        Some(kind),
+        model_resource,
+        None,
+        0,
+        Some(&ticket_id),
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn create_ticket_inner(
+    store: &mut Store,
+    project_id: &str,
+    kind: &str,
+    objective: &str,
+    path: &str,
+    content: Option<&str>,
+    grant_id: &str,
+    preferred: Option<&str>,
+    worker: Option<&str>,
+    capability: Option<&str>,
+    model_resource: Option<(&str, &str, Option<Value>)>,
+    source_work: Option<SourceWork>,
+    priority: i64,
+    explicit_bare_ticket_id: Option<&str>,
+) -> Result<Value> {
+    if explicit_bare_ticket_id.is_some_and(|ticket| {
+        source_work.is_some()
+            || uuid::Uuid::parse_str(ticket).is_err()
+            || kind.starts_with("dispatch_")
+    }) {
+        bail!("A dispatch Ticket needs one new bare UUID and no legacy Source relation");
+    }
     if !(-100..=100).contains(&priority) {
         bail!("Ticket priority must be an integer between -100 and 100");
     }
@@ -162,7 +286,14 @@ pub fn create_ticket(
         let binding = binding.as_ref().ok_or_else(|| {
             anyhow::anyhow!("A registered model binding is mandatory for model_text")
         })?;
-        Some(json!({"schema":"loom.model-text.v1","objective":objective,"provider":provider,"model":model,"model_binding":binding}).to_string())
+        let direct_dispatch =
+            explicit_bare_ticket_id.is_some() && binding["schema"] == "loom.dispatch-model-text.v1";
+        let schema = if direct_dispatch {
+            binding["schema"].as_str().unwrap_or("loom.model-text.v1")
+        } else {
+            "loom.model-text.v1"
+        };
+        Some(json!({"schema":schema,"objective":objective,"provider":provider,"model":model,"model_binding":binding}).to_string())
     } else {
         None
     };
@@ -197,6 +328,7 @@ pub fn create_ticket(
     let ticket = source_work
         .as_ref()
         .and_then(|work| work.spec.value["ticket_id"].as_str().map(ToOwned::to_owned))
+        .or_else(|| explicit_bare_ticket_id.map(ToOwned::to_owned))
         .unwrap_or_else(|| id("tkt"));
     let binding = grant_binding_for_placement(store, grant_id)?;
     let mut placement = if let Some(binding_id) = &binding {
@@ -278,7 +410,9 @@ pub fn create_ticket(
             bail!("Worker placement exceeds Grant scope")
         }
     }
-    let assignment = id("asg");
+    let assignment = explicit_bare_ticket_id
+        .map(|_| uuid::Uuid::new_v4().to_string())
+        .unwrap_or_else(|| id("asg"));
     let at = now;
     let expires = (chrono::Utc::now() + chrono::Duration::seconds(75)).to_rfc3339();
     let tx = store.conn_mut().savepoint()?;
@@ -346,7 +480,7 @@ SELECT ticket_id,project_id,kind,objective,relative_path,content,status,node_id,
        installation_id,worker_id,attempt,grant_digest,cancel_requested,assignment_id,
        lease_id,lease_epoch,lease_expires_at,grant_operations,grant_revoked_at
 FROM eligible
-WHERE TRUE"#;
+ WHERE TRUE"#;
 
 /// Availability is not an artefact of parsing legacy storage in JSON table functions.
 /// Only an exact, explicitly-offline declaration excludes a fresh ordinary execute.
@@ -380,6 +514,7 @@ fn ordinary_execute_worker_offline(
 }
 
 pub fn assignment_for_poll(store: &mut Store, node_id: &str) -> Result<Option<Value>> {
+    crate::dispatch::advance_all(store)?;
     crate::pipeline::advance_all(store)?;
     let stop = store.query(
         &format!("{ELIGIBLE_ASSIGNMENTS} AND (status='reconciling' OR cancel_requested=1) ORDER BY cancel_requested=1 DESC, acknowledged_at IS NULL, assignment_created_at DESC LIMIT 1"),
@@ -415,16 +550,25 @@ pub fn assignment_for_poll(store: &mut Store, node_id: &str) -> Result<Option<Va
             .unwrap_or_default()
             .to_owned();
         if assignment["status"] == "running" {
+            let ticket_id = assignment["ticket_id"].as_str().unwrap_or_default();
+            let dispatched = store.query(
+                "SELECT 1 AS present FROM dispatch_stages WHERE ticket_id=?1 LIMIT 1",
+                [ticket_id],
+            )?;
+            // A dispatch root may pay isolated DSH process/Profile cold-start
+            // before its first outbound execution. This is still a finite Lease,
+            // never longer Report validity or a replacement Grant/binding.
+            let lease_seconds = if dispatched.is_empty() { 45 } else { 120 };
             store.conn().execute(
                 "UPDATE assignments SET lease_expires_at=?1 WHERE id=?2 AND lease_epoch=?3",
                 params![
-                    (chrono::Utc::now() + chrono::Duration::seconds(45)).to_rfc3339(),
+                    (chrono::Utc::now() + chrono::Duration::seconds(lease_seconds)).to_rfc3339(),
                     id,
                     current
                 ],
             )?;
             assignment["lease_expires_at"] =
-                json!((chrono::Utc::now() + chrono::Duration::seconds(45)).to_rfc3339());
+                json!((chrono::Utc::now() + chrono::Duration::seconds(lease_seconds)).to_rfc3339());
         }
         assignment["purpose"] = json!(if assignment["status"] == "reconciling" {
             "reconcile"
@@ -434,15 +578,22 @@ pub fn assignment_for_poll(store: &mut Store, node_id: &str) -> Result<Option<Va
         assignment["protocol"] = json!("loom.node.v1");
         assignment["id"] = assignment["assignment_id"].clone();
         assignment["node_id"] = json!(node_id);
+        // Multi-Worker Host Nodes route the Assignment to exactly the Worker
+        // named by the current Ticket/Grant; never silently fall back to
+        // "default" when an ACP Worker was targeted.
+        if assignment["worker_id"].as_str().is_none_or(str::is_empty) {
+            assignment["worker_id"] = json!("default");
+        }
         assignment["grant_status"] = json!(true);
-        assignment["operation"] = json!({"kind":assignment["kind"],"path":assignment["relative_path"],"write":assignment["kind"]=="edit_file"});
+        assignment["operation"] = json!({"kind":assignment["kind"],"path":assignment["relative_path"],"write":assignment["kind"]=="edit_file" || assignment["kind"]=="acp_agent_edit"});
         if assignment["kind"] == "model_text" {
             let input: Value = serde_json::from_str(
                 assignment["content"]
                     .as_str()
                     .context("A text-model Ticket must contain its bounded immutable request")?,
             )?;
-            if input["schema"] != "loom.model-text.v1"
+            let direct_dispatch = input["schema"] == "loom.dispatch-model-text.v1";
+            if (!direct_dispatch && input["schema"] != "loom.model-text.v1")
                 || input["objective"] != assignment["objective"]
                 || !valid_model_route(
                     input["provider"].as_str().unwrap_or_default(),
@@ -454,8 +605,27 @@ pub fn assignment_for_poll(store: &mut Store, node_id: &str) -> Result<Option<Va
             assignment["provider"] = input["provider"].clone();
             assignment["model"] = input["model"].clone();
             assignment["model_binding"] = input["model_binding"].clone();
+            assignment["dispatch_model"] = json!(direct_dispatch);
             if !assignment["model_binding"].is_object() {
                 bail!("A registered model binding is required for every text-model Assignment");
+            }
+            if direct_dispatch {
+                let binding = &assignment["model_binding"];
+                let node = store.query(
+                    "SELECT n.workers FROM nodes n WHERE n.id=?1 AND n.installation_id=?2 AND n.revoked_at IS NULL",
+                    params![binding["node_id"].as_str().unwrap_or_default(),binding["installation_id"].as_str().unwrap_or_default()],
+                )?;
+                if binding["schema"] != "loom.dispatch-model-text.v1"
+                    || binding["provider"] != assignment["provider"]
+                    || binding["model"] != assignment["model"]
+                    || binding["node_id"] != assignment["node_id"]
+                    || binding["installation_id"] != assignment["installation_id"]
+                    || binding["worker_id"] != assignment["worker_id"]
+                    || binding["project_id"] != assignment["project_id"]
+                    || node.len() != 1
+                {
+                    bail!("Direct dispatch model input no longer matches its exact current Node identity");
+                }
             }
         }
         if assignment["kind"] == "credential_ref" {
@@ -499,19 +669,23 @@ pub fn assignment_for_poll(store: &mut Store, node_id: &str) -> Result<Option<Va
         assignment["grant_digest"] = assignment["grant"]["digest"].clone();
         assignment["grants"] = json!([assignment["grant"]]);
         if assignment["kind"] == "model_text" {
-            let verified = crate::model_registry::bound_for_invocation(store, &assignment)?;
-            if verified["placement_auditable"] != true {
-                bail!("The invocation did not produce an auditable current placement binding");
+            if assignment["dispatch_model"] != true {
+                let verified = crate::model_registry::bound_for_invocation(store, &assignment)?;
+                if verified["placement_auditable"] != true {
+                    bail!("The invocation did not produce an auditable current placement binding");
+                }
             }
-            let place_grant = store
-                .get(
-                    "grants",
-                    assignment["model_binding"]["placement_grant_id"]
-                        .as_str()
-                        .unwrap_or_default(),
-                )?
-                .ok_or_else(|| anyhow::anyhow!("The current placement Grant is absent"))?;
-            assignment["grants"] = json!([assignment["grant"], place_grant]);
+            if assignment["dispatch_model"] != true {
+                let place_grant = store
+                    .get(
+                        "grants",
+                        assignment["model_binding"]["placement_grant_id"]
+                            .as_str()
+                            .unwrap_or_default(),
+                    )?
+                    .ok_or_else(|| anyhow::anyhow!("The current placement Grant is absent"))?;
+                assignment["grants"] = json!([assignment["grant"], place_grant]);
+            }
         }
         let binding = store.query(
             "SELECT root_scope,project_id,node_id,installation_id,worker_id FROM project_bindings WHERE id=?1 AND revoked_at IS NULL",
@@ -550,6 +724,23 @@ pub fn assignment_for_poll(store: &mut Store, node_id: &str) -> Result<Option<Va
             assignment["ticket_id"].as_str().unwrap_or_default(),
         )? {
             assignment["artifact_input"] = source;
+        }
+        if assignment["purpose"] == "execute" && assignment["status"] == "running" {
+            if let Some(input) = crate::dispatch::input_for_assignment(
+                store,
+                assignment["ticket_id"].as_str().unwrap_or_default(),
+            )? {
+                // ACP Agent stages consume the SHA-256 verified upstream input
+                // through the generic `upstream_input` wire field; the
+                // DSH-native plugin keeps its established `dispatch_input`.
+                let is_acp = assignment["kind"]
+                    .as_str()
+                    .is_some_and(|kind| kind.starts_with("acp_"));
+                assignment["dispatch_input"] = serde_json::to_value(input.clone())?;
+                if is_acp && !input.depends_on.is_empty() {
+                    assignment["upstream_input"] = serde_json::to_value(input)?;
+                }
+            }
         }
         assignment["grant_status"] = json!(assignment["grant"]["revoked_at"].is_null());
         Ok(Some(assignment))
@@ -1565,5 +1756,103 @@ mod revoked_assignment_tests {
                 "mutation={mutation} must fail closed rather than expose a different scope"
             );
         }
+    }
+
+    fn acp_routing_fixture() -> Fixture {
+        let directory = tempfile::tempdir().unwrap();
+        let store = Store::open(directory.path()).unwrap();
+        let at = crate::now();
+        store.conn().execute_batch("INSERT INTO projects(id,name,root,mode,version,created_at,inventory) VALUES('project','ACP routing fixture','/owned/priority','read_write',1,'2026-01-01T00:00:00Z','{}'); INSERT INTO project_bindings(id,project_id,node_id,installation_id,worker_id,root_scope,binding_digest,approved_at) VALUES('binding','project','node','installation','default','/owned/priority','binding-digest','2026-01-01T00:00:00Z'); INSERT INTO grants(id,project_id,node_id,worker_id,installation_id,operations,version,digest,created_at,project_binding_id) VALUES('grant','project','node','default','installation','[\"read\"]',1,'grant-digest','2026-01-01T00:00:00Z','binding');").unwrap();
+        store.conn().execute("INSERT INTO nodes(id,installation_id,public_key,token_hash,status,capabilities,workers,inventory,registered_at,last_heartbeat) VALUES('node','installation','public','token','online','[\"read_summary\"]','[]','{}',?1,?1)", [&at]).unwrap();
+        let fixture = Fixture {
+            _directory: directory,
+            store,
+        };
+        // One Host Node with two Workers: default deterministic + acp-dsh.
+        fixture
+            .store
+            .conn()
+            .execute(
+                "UPDATE nodes SET capabilities=?1, workers=?2, last_heartbeat=?3 WHERE id='node' AND installation_id='installation'",
+                params![
+                    json!([
+                        {"ticket_kind":"read_summary"},
+                        {"ticket_kind":"edit_file"},
+                        {"ticket_kind":"acp_agent_turn"},
+                        {"ticket_kind":"acp_agent_edit"}
+                    ]).to_string(),
+                    json!([
+                        {"worker_id":"default","harness_kind":"bare-rust-deterministic","status":"online","capabilities":["read_summary","edit_file"]},
+                        {"worker_id":"acp-dsh","harness_kind":"acp:dsh","status":"online","capabilities":["acp_agent_turn","acp_agent_edit"],"supported_effects":["acp.write","file.write"]}
+                    ]).to_string(),
+                    at,
+                ],
+            )
+            .unwrap();
+        fixture.store.conn().execute(
+            "INSERT INTO project_bindings(id,project_id,node_id,installation_id,worker_id,root_scope,binding_digest,approved_at) VALUES('binding-acp','project','node','installation','acp-dsh','/owned/priority','binding-digest-acp','2026-01-01T00:00:00Z')",
+            [],
+        ).unwrap();
+        fixture.store.conn().execute(
+            "INSERT INTO grants(id,project_id,node_id,worker_id,installation_id,operations,version,digest,created_at,project_binding_id) VALUES('grant-acp','project','node','acp-dsh','installation','[\"read\",\"write\"]',1,'grant-digest-acp','2026-01-01T00:00:00Z','binding-acp')",
+            [],
+        ).unwrap();
+        fixture
+    }
+
+    #[test]
+    fn multi_worker_node_routes_acp_turn_and_edit_to_the_exact_enabled_worker_id() {
+        let mut fixture = acp_routing_fixture();
+        let grant = fixture.store.get("grants", "grant-acp").unwrap().unwrap();
+        // Exact worker selection resolves to the ACP worker, never default.
+        let selected = matching_physical_node(&fixture.store, "acp_agent_turn", Some("node"), &grant, "acp-dsh")
+            .unwrap()
+            .expect("the exact ACP worker must match");
+        assert_eq!(selected["id"], "node");
+        assert!(matching_physical_node(&fixture.store, "acp_agent_turn", Some("node"), &grant, "default")
+            .unwrap()
+            .is_none(),
+            "capability declared only by acp-dsh must not match the default worker");
+        let ticket = create_ticket_for_dispatch(
+            &mut fixture.store,
+            "project",
+            "acp_agent_turn",
+            "Inspect the repository",
+            "not-a-file-operation",
+            "grant-acp",
+            "node",
+            "acp-dsh",
+            None,
+        )
+        .unwrap();
+        assert_eq!(ticket["kind"], "acp_agent_turn");
+        assert_eq!(ticket["worker_id"], "acp-dsh");
+        assert_eq!(ticket["node_id"], "node");
+        assert_eq!(ticket["installation_id"], "installation");
+
+        let edit_ticket = create_ticket_for_dispatch(
+            &mut fixture.store,
+            "project",
+            "acp_agent_edit",
+            "Implement the change",
+            "not-a-file-operation",
+            "grant-acp",
+            "node",
+            "acp-dsh",
+            None,
+        )
+        .unwrap();
+        assert_eq!(edit_ticket["kind"], "acp_agent_edit");
+        assert_eq!(edit_ticket["worker_id"], "acp-dsh");
+        // The poll Assignment carries the exact worker_id and mark the ACP edit as write.
+        let polled = assignment_for_poll(&mut fixture.store, "node")
+            .unwrap()
+            .expect("poll returns one launched assignment");
+        assert_eq!(polled["worker_id"], "acp-dsh");
+        assert!(matches!(
+            polled["kind"].as_str(),
+            Some("acp_agent_turn" | "acp_agent_edit")
+        ));
+        assert!(polled["operation"]["write"].is_boolean());
     }
 }

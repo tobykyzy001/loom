@@ -294,20 +294,20 @@ impl Fixture {
     }
 
     async fn try_runner(&self) -> anyhow::Result<LocalNodeRunner> {
-        LocalNodeRunner::open(NodeOptions {
-            coordinator: self.coordinator.clone(),
-            state_dir: self.state.clone(),
-            artifact_dir: self.artifacts.clone(),
-            bindings: Bindings::load_as(
+        LocalNodeRunner::open(NodeOptions::new(
+            self.coordinator.clone(),
+            self.state.clone(),
+            self.artifacts.clone(),
+            Bindings::load_as(
                 &[format!("project_alpha={}", self.project.display())],
                 None,
                 None,
             )
             .unwrap(),
-            wait_seconds: 1,
-            enrollment_code: None,
-            direct_peers: std::collections::BTreeMap::new(),
-        })
+            1,
+            None,
+            std::collections::BTreeMap::new(),
+        ))
     }
 
     // Native ordinary ACKs, cancellation observations and Reports are POSTed

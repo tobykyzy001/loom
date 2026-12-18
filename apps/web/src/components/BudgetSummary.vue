@@ -35,7 +35,7 @@ function costLimit(value?: string): string { return value === undefined ? 'æœªè®
 </template>
 
 <style scoped>
-.budget-summary { min-width: 0; border: 1px solid var(--border-subtle, var(--line)); border-radius: 12px; background: var(--bg-subtle, #f8f9fb); padding: 16px; margin-top: 24px; }
+.budget-summary { min-width: 0; border: 1px solid var(--border-hairline, var(--line)); border-radius: var(--card-radius); background: var(--bg-subtle, #f8f9fb); box-shadow: none; padding: var(--card-padding); margin-top: 24px; }
 .budget-summary-heading { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
 .budget-summary-heading > div { min-width: 0; }
 .budget-summary-heading .eyebrow { color: var(--text-tertiary, var(--faint)); font-size: 12px; line-height: 1.45; }
@@ -45,7 +45,7 @@ function costLimit(value?: string): string { return value === undefined ? 'æœªè®
 .budget-summary-grid--compact { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 .budget-summary-grid--compact .daily-budget { grid-column: auto; }
 @media (max-width: 720px) { .budget-summary-grid--compact { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
-.budget-summary-grid > div { padding: 12px; border: 1px solid var(--border-subtle, var(--line)); border-radius: 8px; background: var(--bg-surface, #fff); min-width: 0; }
+.budget-summary-grid > div { padding: 12px; border: 1px solid var(--border-hairline, var(--line)); border-radius: var(--radius-md); background: var(--bg-surface, #fff); min-width: 0; }
 .budget-summary-grid .daily-budget { grid-column: 1 / -1; }
 .budget-summary-grid dt { color: var(--text-secondary, var(--muted)); font-size: 12px; line-height: 1.5; }
 .budget-summary-grid dd { display: flex; align-items: baseline; gap: 5px; flex-wrap: wrap; min-width: 0; margin: 6px 0 0; }
@@ -54,7 +54,6 @@ function costLimit(value?: string): string { return value === undefined ? 'æœªè®
 .budget-summary-grid small { flex-basis: 100%; min-width: 0; color: var(--text-secondary, var(--muted)); font-size: 12px; line-height: 1.55; overflow-wrap: anywhere; }
 .budget-summary > .hint { color: var(--text-secondary, var(--muted)); font-size: 12px; line-height: 1.6; }
 @media (max-width: 520px) {
-  .budget-summary { padding: 14px; }
   .budget-summary-grid { grid-template-columns: minmax(0, 1fr); }
   .budget-summary-grid .daily-budget { grid-column: auto; }
 }

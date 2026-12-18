@@ -37,7 +37,11 @@ export class CoordinatorLoop {
     }
   }
   async pollCycle() {
-    const facts = await (this.executor.registrationFacts?.(this.capabilities) || this.runner?.registrationFacts?.(this.capabilities)) || {}
+    // Discovery is optional: without a host workspace registry the runner
+    // returns its exact legacy inventory (no `discovered_workspaces` key).
+    const facts = await (this.executor.registrationFacts?.(this.capabilities)
+      || this.runner?.heartbeatFacts?.(this.capabilities)
+      || this.runner?.registrationFacts?.(this.capabilities)) || {}
     const { workers, inventory } = facts
     const outgoing = { status: this.workerCount ? 'busy' : 'online',
       capabilities: wireCapabilities(this.capabilities || []), ...(workers ? { workers } : {}), ...(inventory ? { inventory } : {}), signal: this.signal }
@@ -270,7 +274,7 @@ async function annotateRevocation(runner, before, incoming) {
   })
 }
 
-export async function createClient({ base_url: baseUrl, state_dir: stateDir, artifact_dir: artifactDir, baseUrl: legacyBaseUrl, stateDir: legacyStateDir, artifactDir: legacyArtifactDir, enrollment_code: enrollmentCode, enrollmentCode: legacyEnrollmentCode, fetch, registration, request_timeout_ms, project_roots: projectRoots, profile_id: profileId }, { signal } = {}) {
+export async function createClient({ base_url: baseUrl, state_dir: stateDir, artifact_dir: artifactDir, baseUrl: legacyBaseUrl, stateDir: legacyStateDir, artifactDir: legacyArtifactDir, enrollment_code: enrollmentCode, enrollmentCode: legacyEnrollmentCode, fetch, registration, request_timeout_ms, project_roots: projectRoots, profile_id: profileId }, { signal, discoverWorkspaces, workspaceRootAllows } = {}) {
   const selectedBaseUrl = baseUrl || legacyBaseUrl
   const resolvedStateDir = resolve(stateDir || legacyStateDir)
   const resolvedArtifactDir = resolve(artifactDir || legacyArtifactDir)
@@ -289,15 +293,17 @@ export async function createClient({ base_url: baseUrl, state_dir: stateDir, art
     }
   }
   const runner = await LocalNodeRunner.create({ baseUrl: selectedBaseUrl, stateDir: resolvedStateDir, artifactDir: resolvedArtifactDir,
-    enrollmentCode: selectedEnrollmentCode, fetch, strategy: 'dsh', registration: { profile_id: profileId, ...registration, project_roots: projectRoots }, requestTimeoutMs: request_timeout_ms, signal })
+    enrollmentCode: selectedEnrollmentCode, fetch, strategy: 'dsh', registration: { profile_id: profileId, ...registration, project_roots: projectRoots }, requestTimeoutMs: request_timeout_ms, signal,
+    ...(typeof discoverWorkspaces === 'function' ? { discoverWorkspaces } : {}),
+    ...(typeof workspaceRootAllows === 'function' ? { workspaceRootAllows } : {}) })
   return { runner, client: runner.client, capabilities: runner.capabilities }
 }
-export async function runLocalDshPlugin(config, dependency, { signal, onHeartbeat } = {}) {
+export async function runLocalDshPlugin(config, dependency, { signal, onHeartbeat, discoverWorkspaces, workspaceRootAllows } = {}) {
   const stopped = () => {
     if (signal?.aborted) throw signal.reason instanceof Error ? signal.reason : new Error('Loom factory startup cancelled before Coordinator polling')
   }
   stopped()
-  const context = await (dependency.createClient || createClient)({ ...config, request_timeout_ms: config.request_timeout_ms ?? config.requestTimeoutMs }, { signal })
+  const context = await (dependency.createClient || createClient)({ ...config, request_timeout_ms: config.request_timeout_ms ?? config.requestTimeoutMs }, { signal, discoverWorkspaces, workspaceRootAllows })
   stopped()
   // Registration succeeded, but do not claim the Worker is online until its
   // executor is ready and the single Coordinator emits an accepted heartbeat.
@@ -308,6 +314,12 @@ export async function runLocalDshPlugin(config, dependency, { signal, onHeartbea
   stopped()
   const loop = new CoordinatorLoop(config, executor, context.client, onHeartbeat)
   loop.capabilities = executor.capabilities || context.capabilities
+  if (context.runner && typeof discoverWorkspaces === 'function' && typeof context.runner.options.discoverWorkspaces !== 'function') {
+    context.runner.options.discoverWorkspaces = discoverWorkspaces
+  }
+  if (context.runner && typeof workspaceRootAllows === 'function' && typeof context.runner.options.workspaceRootAllows !== 'function') {
+    context.runner.options.workspaceRootAllows = workspaceRootAllows
+  }
   loop.start()
   return loop
 }

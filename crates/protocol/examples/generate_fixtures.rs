@@ -176,6 +176,7 @@ fn main() {
             objective: "Write the synthetic hello fixture".into(),
             kind: TicketKind::ReadSummary,
             ticket_id,
+            dispatch_input: None,
         },
     );
     let artifact = ArtifactRef {

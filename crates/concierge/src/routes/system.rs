@@ -7,8 +7,15 @@ use serde_json::{json, Value};
 pub(crate) async fn bootstrap(AppState(state): AppState<Arc<State>>) -> ApiResult<Json<Value>> {
     let store = state.lock()?;
     let tickets = store.list("tickets")?;
+    // `live_llm` reflects whether a model brain can serve requests: either the
+    // Web UI configured brain or the legacy env-configured Gemini Live path.
+    let live_llm = crate::llm_brain::is_configured(&store)
+        || matches!(
+            crate::capability_router::live_config_from_env(),
+            Ok(Some(_))
+        );
     Ok(Json(
-        json!({"client_api":"loom.client.v1","node_protocol":"loom.node.v1","identity":{"principal":"single-user","device_role":"client"},"tickets":tickets,"preferences":{"expanded":store.setting("global_expanded")==Some("true".into())},"capabilities":{"multi_node":true,"dsh_runtime_adapter":"requires_installed_host_validation","live_llm":false}}),
+        json!({"client_api":"loom.client.v1","node_protocol":"loom.node.v1","identity":{"principal":"single-user","device_role":"client"},"tickets":tickets,"preferences":{"expanded":store.setting("global_expanded")==Some("true".into())},"capabilities":{"multi_node":true,"dsh_runtime_adapter":"requires_installed_host_validation","live_llm":live_llm}}),
     ))
 }
 pub(crate) async fn audit(

@@ -10,6 +10,7 @@ import { DshAdapter } from './lib/dsh-adapter.js'
 import { DshDispatcher } from './lib/dsh-dispatcher.js'
 import { HostCredentialBroker, loadCredentialKey } from './lib/credential-broker.js'
 import { readHostService, supportedDshHostVersion } from './lib/host-compatibility.js'
+import { collectDshWorkspaces, workspaceRegistryRootAllows } from './lib/workspace-discovery.js'
 import { canonical } from './src/util.js'
 
 export const name = 'loom-local-node'
@@ -231,12 +232,19 @@ export async function workerEffect(ctx, config, nodeConnection, { signal } = {})
     }
     await mkdir(path, { recursive: true, mode: 0o700 })
   }
+  // Optional, non-injected discovery of the host's workspace registry. It is
+  // read lazily per heartbeat and silently yields nothing when absent; the
+  // plugin's `inject` list never includes `workspaceRegistry`.
+  const discovery = {
+    discoverWorkspaces: () => collectDshWorkspaces(ctx),
+    workspaceRootAllows: root => workspaceRegistryRootAllows(ctx, root),
+  }
   let loop
   if (config.executor === 'local') {
     loop = await runLocalDshPlugin(config, {
       createClient: undefined,
       localDispatcher: (conf, runner) => new LocalFileDispatcher(runner),
-    }, { signal, onHeartbeat: (nodeId, error) => nodeConnection?.recordWorker(nodeId, error) })
+    }, { signal, ...discovery, onHeartbeat: (nodeId, error) => nodeConnection?.recordWorker(nodeId, error) })
   } else if (config.executor === 'dsh') {
       // Optional dynamic service detection keeps an absent Agent surface an error, never simulated execution.
       const agents = readHostService(ctx, 'agents')
@@ -277,7 +285,7 @@ export async function workerEffect(ctx, config, nodeConnection, { signal } = {})
         loop = await runLocalDshPlugin(config, {
           createClient: undefined,
           localDispatcher: (conf, runner) => new DshDispatcher(runner, adapter, conf, new LocalFileDispatcher(runner), { broker }),
-        }, { signal, onHeartbeat: (nodeId, error) => nodeConnection?.recordWorker(nodeId, error) })
+        }, { signal, ...discovery, onHeartbeat: (nodeId, error) => nodeConnection?.recordWorker(nodeId, error) })
       }
       if (config.credential_broker_tasks === 'dsh_records') {
         // The optional injection is scoped to the broker. Other normal Local

@@ -36,18 +36,57 @@ describe('Conversation workbench SSR contract', () => {
     expect(thread).toContain('开发机')
     expect(thread).toContain('dsh')
     expect(thread).toContain('read_summary / dsh_agent_turn')
-    expect(thread).toContain('发送只生成 capability_report 或 proposed 分发草案')
-    expect(thread).toContain('默认零网络')
+    // Default mode is the model brain; explicit deterministic heuristic stays available.
+    expect(thread).toContain('模型大脑（默认）')
+    expect(thread).toContain('能力启发式（离线确定性）')
+    expect(thread).toContain('Brain 输出只是不可信提案'.replace('Brain 输出', '模型大脑输出'))
     expect(thread).toContain('class="composer-surface')
     expect(thread).toContain('class="composer-boundary-popover"')
     expect(thread).toContain('id="conversation-message"')
     expect(thread).toContain('不绑定项目')
+    expect(thread).toContain('data-testid="brain-status-pill"')
+    expect(thread).toContain('配置模型大脑')
+    expect(thread).toContain('>发送<')
     const graph = await render(StageGraph, { run, nodes })
     for (const exact of ['project-loom', 'node-dsh', 'install-dsh', 'worker-code', 'dsh', 'Host 自报（host_reported）', 'missing_project_binding', 'invoke_text']) expect(graph).toContain(exact)
     expect(graph).toContain('data-layout="topological-layers"')
     expect(graph).toContain('data-depends-on="branch_a,branch_b"')
     expect(graph).toContain('data-layer="2"')
     expect(topologicalLayers(run.stages).map(layer => layer.map(stage => stage.stage_id))).toEqual([['root'], ['branch_a', 'branch_b'], ['join']])
+  })
+
+  it('renders conversational concierge replies with a distinct label and the configured brain model', async () => {
+    const reply = { id: 'turn-3', conversation_id: 'conversation-1', sequence: 3, role: 'concierge', kind: 'message', content: '当前有 1 台在线机器。\n第二行回复。', dispatch_run_id: null, metadata: { source: 'concierge_llm' }, created_at: '' }
+    const withReply = { ...detail, turns: [...detail.turns, reply] }
+    const thread = await render(ConversationThread, { detail: withReply, nodes, projects, approvals: {}, llmConfig: {
+      configured: true, provider: 'openai_compatible', base_url: 'https://api.deepseek.com/v1', model: 'DeepSeek-V4.1',
+      has_api_key: true, api_key_hint: 'sk-...abcd', auto_dispatch_authorized_readonly: false,
+    } })
+    expect(thread).toContain('data-turn-kind="message"')
+    expect(thread).toContain('<span class="turn-kind-label">回复</span>')
+    expect(thread).toContain('当前有 1 台在线机器。\n第二行回复。')
+    expect(thread).toContain('data-testid="brain-status-pill"')
+    expect(thread).toContain('大脑：DeepSeek-V4.1')
+    expect(thread).toContain('模型大脑（默认） · DeepSeek-V4.1')
+    expect(thread).toContain('发送只生成自然语言回复或 proposed 分发草案，不会自动批准执行')
+    // Welcome suggestions now describe natural conversational prompts.
+    const welcome = await render(ConversationThread, { detail: null, nodes, projects, approvals: {} })
+    expect(welcome).toContain('现在有哪些在线机器和能力？')
+    expect(welcome).toContain('帮我看看当前项目的整体结构和最近状态')
+    expect(welcome).toContain('像聊天一样提问或描述目标')
+  })
+
+  it('renders the live streaming assistant bubble with a soft status bar and markdown content', async () => {
+    const streaming = { conversationId: 'conversation-1', thinkingLabel: '正在核对在线设备与项目权限…', content: '我先看看**项目结构**', committed: true }
+    const thread = await render(ConversationThread, { detail, nodes, projects, approvals: {}, streamingTurn: streaming })
+    expect(thread).toContain('data-testid="streaming-turn"')
+    expect(thread).toContain('streaming-status-bar')
+    expect(thread).toContain('正在核对在线设备与项目权限…')
+    expect(thread).toContain('我先看看')
+    expect(thread).toContain('<strong>项目结构</strong>')
+    // A stream for another conversation is never mixed into this thread.
+    const other = await render(ConversationThread, { detail, nodes, projects, approvals: {}, streamingTurn: { ...streaming, conversationId: 'conversation-2' } })
+    expect(other).not.toContain('data-testid="streaming-turn"')
   })
 
   it('keeps three status transitions signposted and never calls proposed/ready/running success', () => {

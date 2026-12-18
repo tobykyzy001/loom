@@ -1,12 +1,31 @@
 <script setup lang="ts">
-import type { LoomNode, Project, ProjectInventory } from '../api/types'
+import { computed } from 'vue'
+import type { DiscoveredWorkspace, LoomNode, Project, ProjectInventory } from '../api/types'
 import { formatTime, shortId } from '../lib/format'
+import { nodeWorkspaceEntries, pendingCandidates, workspaceBadge, workspaceMarkerLabel, workspaceNodeTitle, workspaceSourceLabel } from '../lib/workspaceDiscovery'
 import AppIcon from '../components/AppIcon.vue'
 import EmptyState from '../components/EmptyState.vue'
 import ConsolePageHeader from '../components/ConsolePageHeader.vue'
 
 const props = defineProps<{ projects: Project[]; nodes: LoomNode[]; expanded: boolean; preferencesBusy?: boolean; bindingBusy?: boolean; notice?: string; probeBusy?: Record<string, boolean>; probeErrors?: Record<string, string> }>()
-const emit = defineEmits<{ add: []; bind: [project: Project]; probe: [project: Project]; 'create-grant': []; preference: [expanded: boolean, sender: string] }>()
+const emit = defineEmits<{ add: []; bind: [project: Project]; probe: [project: Project]; 'create-grant': []; preference: [expanded: boolean, sender: string]; 'adopt-workspace': [{ node: LoomNode; workspace: DiscoveredWorkspace }] }>()
+
+// Pending candidates are grouped by exact online installation; empty groups
+// hide automatically so the page keeps its primary project list in view.
+const pendingGroups = computed(() => props.nodes
+  .filter(node => !node.revoked_at && node.online !== false)
+  .map(node => ({
+    key: `${node.node_id ?? node.id}/${node.installation_id ?? ''}`,
+    title: workspaceNodeTitle(node),
+    installation_id: node.installation_id ?? '',
+    node,
+    workspaces: pendingCandidates(node).map(candidate => candidate.workspace),
+  }))
+  .filter(group => group.workspaces.length > 0))
+function isRemoteProject(project: Project): boolean {
+  return Boolean(project.origin_node_id)
+    && (project.inventory?.location_kind === 'host_discovered_workspace' || project.inventory?.source === 'host_discovered_workspace')
+}
 const keyFor = (id: string) => `project-probe:${id}`
 const isWorking = (id: string) => props.probeBusy?.[keyFor(id)] === true
 const probeError = (id: string) => props.probeErrors?.[keyFor(id)] || ''
@@ -45,6 +64,28 @@ function sourceLabel(inventory: ProjectInventory): string {
         <button class="button primary" @click="emit('add')"><AppIcon name="plus" :size="16" />注册项目</button>
       </template>
     </ConsolePageHeader>
+    <details v-if="pendingGroups.length" class="card pending-workspaces" data-pending-workspaces open>
+      <summary><AppIcon name="projects" :size="16" /><strong>待纳管机器工作区</strong><span class="muted small">{{ pendingGroups.reduce((total, group) => total + group.workspaces.length, 0) }} 个候选 · 只读发现，不代表已授权</span></summary>
+      <div v-for="group in pendingGroups" :key="group.key" class="pending-group" :data-pending-group="group.key">
+        <header class="pending-group-head"><strong>{{ group.title }}</strong><span class="mono muted small">{{ group.installation_id }}</span></header>
+        <ul class="workspace-list">
+          <li v-for="workspace in group.workspaces" :key="workspace.workspace_id" class="workspace-row" :data-workspace-id="workspace.workspace_id">
+            <div class="workspace-row-main">
+              <div class="workspace-row-title">
+                <strong>{{ workspace.name }}</strong>
+                <span class="status-indicator" :data-status="workspaceBadge(workspace).status" :data-workspace-badge="workspaceBadge(workspace).kind">{{ workspaceBadge(workspace).label }}</span>
+                <span class="workspace-source">{{ workspaceSourceLabel(workspace.source) }}</span>
+                <span v-for="marker in workspace.markers ?? []" :key="marker" class="workspace-marker">{{ workspaceMarkerLabel(marker) }}</span>
+              </div>
+              <code class="workspace-path mono" :title="workspace.canonical_path">{{ workspace.canonical_path }}</code>
+            </div>
+            <div class="workspace-row-actions">
+              <button class="button secondary small-button" data-adopt-workspace :data-workspace-id="workspace.workspace_id" @click="emit('adopt-workspace', { node: group.node, workspace })">纳管为项目…</button>
+            </div>
+          </li>
+        </ul>
+      </div>
+    </details>
     <p v-if="notice" class="inline-note" role="status"><AppIcon name="check" :size="16" /><span>{{ notice }}</span><button class="text-link" @click="emit('create-grant')">前往权限页<AppIcon name="arrow" :size="14" /></button></p>
     <EmptyState v-if="!projects.length" class="card" icon="projects" title="从一个真实项目开始" description="输入你已有的目录，并选择最小访问范围。空空的工作空间，不需要用示例填满。"><button class="button primary" @click="emit('add')"><AppIcon name="plus" :size="16" />创建第一个项目</button></EmptyState>
     <div v-else class="project-grid"><article v-for="project in projects" :key="project.id" class="project-card card"><div class="project-card-top"><span class="project-folder"><AppIcon name="projects" :size="22" /></span><span class="status-indicator" :data-status="project.mode === 'read_write' ? 'proposed' : project.mode === 'read_only' ? 'succeeded' : 'unknown'" :data-status-kind="project.mode">{{ project.mode === 'read_write' ? '受控读写' : project.mode === 'read_only' ? '只读项目' : `未知模式：${project.mode}` }}</span></div><h2>{{ project.name }}</h2><span class="mono project-id" :title="project.id">{{ shortId(project.id) }}</span><p class="project-scope-line">{{ project.mode === 'read_write' ? '可以申请目录内的文件写入，仍需要独立 Grant。' : '只允许授权范围内的读取，不改变原文件。' }}</p><div v-if="project.inventory" class="project-inventory">
@@ -65,8 +106,14 @@ function sourceLabel(inventory: ProjectInventory): string {
 <div class="project-actions">
   <div class="project-refresh">
     <p v-if="probeError(project.id)" class="form-error" role="alert">刷新未完成，保留原已知观测。{{ probeError(project.id) }}</p>
-    <p class="hint">只读检查既有目录，不 clone/fetch、不运行项目、不检查 Credential Store。</p>
-    <button class="button secondary" :disabled="isWorking(project.id)" :data-project-probe="project.id" :aria-label="`只读重新读取 ${project.name} 的本地 Git 事实`" @click="emit('probe', project)"><AppIcon name="refresh" :size="14" />{{ isWorking(project.id) ? '正在读取本地事实…' : '重新读取本地事实' }}</button>
+    <template v-if="isRemoteProject(project)">
+      <p class="hint">该项目的本地目录位于远端主机，协调器无法在本机执行 git 探测；其路径与状态由所属节点心跳持续观测。</p>
+      <button class="button secondary" disabled :data-project-probe="project.id" :aria-label="`${project.name} 由所属节点心跳持续观测，无法在协调器本机探测`" title="远端主机目录不能由协调器本机 git probe"><AppIcon name="refresh" :size="14" />由所属节点心跳持续观测</button>
+    </template>
+    <template v-else>
+      <p class="hint">只读检查既有目录，不 clone/fetch、不运行项目、不检查 Credential Store。</p>
+      <button class="button secondary" :disabled="isWorking(project.id)" :data-project-probe="project.id" :aria-label="`只读重新读取 ${project.name} 的本地 Git 事实`" @click="emit('probe', project)"><AppIcon name="refresh" :size="14" />{{ isWorking(project.id) ? '正在读取本地事实…' : '重新读取本地事实' }}</button>
+    </template>
   </div>
   <div class="project-binding-action">
     <p v-if="project.root && nodes.length" class="hint">请核对项目根目录，并明确选择节点；绑定后才能创建 Grant。</p>
@@ -96,7 +143,7 @@ function sourceLabel(inventory: ProjectInventory): string {
 .projects-view .inline-note { margin-bottom: 12px; }
 .projects-view .project-scope-line { margin-top: 8px; color: var(--text-secondary, var(--muted)); font-size: 12px; line-height: 1.55; }
 .project-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; align-items: stretch; }
-.project-card { display: flex; flex-direction: column; padding: 20px; border-color: var(--border-subtle, var(--line)); border-radius: var(--radius-lg, 12px); box-shadow: var(--shadow-xs, 0 1px 2px rgba(17, 24, 39, .04)); }
+.project-card { display: flex; flex-direction: column; }
 .project-card-top { gap: 12px; }
 .project-folder { color: var(--brand, var(--purple)); background: var(--brand-soft, var(--purple-soft)); border-color: var(--brand-border, var(--line)); }
 .project-card h2 { margin-top: 18px; color: var(--text-primary, var(--ink)); font-size: 16px; font-weight: 600; line-height: 1.4; overflow-wrap: anywhere; }
@@ -149,7 +196,24 @@ function sourceLabel(inventory: ProjectInventory): string {
 .project-refresh .form-error { flex: 1; margin: 0 0 10px; font-size: 12px; }
 .project-actions .button { width: 100%; margin-top: auto; padding-inline: 10px; font-size: 13px; white-space: normal; }
 .project-card-bottom { flex-wrap: wrap; margin-top: 18px; padding-top: 14px; color: var(--text-tertiary, var(--faint)); border-color: var(--border-subtle, var(--line)); font-size: 12px; line-height: 1.5; }
-.preference-card { margin-top: 24px; border-color: var(--border-subtle, var(--line)); border-radius: var(--radius-lg, 12px); }
+.pending-workspaces { margin-bottom: 16px; padding: var(--card-padding, 16px); }
+.pending-workspaces summary { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; cursor: pointer; color: var(--text-primary, var(--ink)); font-size: 13px; }
+.pending-workspaces summary strong { font-weight: 600; }
+.pending-group { display: grid; gap: 8px; margin-top: 12px; }
+.pending-group + .pending-group { padding-top: 12px; border-top: 1px solid var(--border-subtle, var(--line)); }
+.pending-group-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 8px; color: var(--text-secondary, var(--muted)); font-size: 12px; }
+.pending-group-head strong { color: var(--text-primary, var(--ink)); font-size: 12.5px; }
+.workspace-list { display: grid; gap: 8px; margin: 0; padding: 0; list-style: none; }
+.workspace-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 12px; padding: 9px 10px; background: var(--bg-subtle, #f8f9fb); border: 1px solid var(--border-hairline, var(--line)); border-radius: var(--radius-md, 10px); }
+.workspace-row-main { display: grid; gap: 5px; min-width: 0; flex: 1 1 260px; }
+.workspace-row-title { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; min-width: 0; }
+.workspace-row-title strong { min-width: 0; color: var(--text-primary, var(--ink)); font-size: 13px; font-weight: 600; overflow-wrap: anywhere; }
+.workspace-path { display: block; max-width: 100%; padding: 2px 6px; color: var(--text-secondary, var(--muted)); background: var(--bg-surface, #fff); border: 1px solid var(--border-subtle, var(--line)); border-radius: 4px; font-size: 11.5px; overflow-wrap: anywhere; word-break: break-all; }
+.workspace-source { padding: 2px 6px; color: var(--text-secondary, var(--muted)); background: var(--neutral-bg); border: 1px solid var(--border-subtle, var(--line)); border-radius: var(--radius-sm, 6px); font-size: 11.5px; line-height: 1.45; }
+.workspace-marker { padding: 1px 5px; color: var(--text-tertiary, var(--faint)); background: var(--bg-surface, #fff); border: 1px solid var(--border-subtle, var(--line)); border-radius: 4px; font-family: var(--font-mono, var(--mono)); font-size: 11px; line-height: 1.45; }
+.workspace-row-actions { display: flex; flex-shrink: 0; align-items: center; gap: 6px; }
+.workspace-row-actions .button { white-space: nowrap; }
+.preference-card { margin-top: 24px; background: var(--bg-subtle); border-color: var(--border-hairline); box-shadow: none; }
 .preference-symbol { color: var(--brand, var(--purple)); background: var(--brand-soft, var(--purple-soft)); }
 .preference-card h2 { color: var(--text-primary, var(--ink)); font-size: 15px; }
 .preference-card p { color: var(--text-secondary, var(--muted)); font-size: 13px; line-height: 1.55; }
@@ -158,7 +222,6 @@ function sourceLabel(inventory: ProjectInventory): string {
 @media (max-width: 680px) {
   .project-grid,
   .project-actions { grid-template-columns: minmax(0, 1fr); }
-  .project-card { padding: 18px; }
   .inventory-facts > div { grid-template-columns: minmax(0, 1fr); gap: 5px; }
   .project-actions { gap: 16px; }
 }

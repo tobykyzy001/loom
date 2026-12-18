@@ -36,15 +36,22 @@ impl TicketStatus {
 pub enum TicketKind {
     ReadSummary,
     EditFile,
+    /// Text-only invocation with its separately approved placement authority.
+    ModelText,
     /// A read-only proof of an explicit local model.json descriptor, not model execution.
     ModelDescriptor,
+    /// Read-only turn executed by a generic ACP v1 Agent Worker.
+    AcpAgentTurn,
+    /// Read/write turn executed by a generic ACP v1 Agent Worker.
+    AcpAgentEdit,
 }
 
 impl TicketKind {
     pub const fn required_permission(self) -> Permission {
         match self {
-            Self::ReadSummary | Self::ModelDescriptor => Permission::Read,
-            Self::EditFile => Permission::Write,
+            Self::ReadSummary | Self::ModelDescriptor | Self::AcpAgentTurn => Permission::Read,
+            Self::EditFile | Self::AcpAgentEdit => Permission::Write,
+            Self::ModelText => Permission::InvokeText,
         }
     }
 
@@ -58,6 +65,8 @@ impl TicketKind {
 pub enum Permission {
     Read,
     Write,
+    /// Separately approved text-model invocation, never implied by file access.
+    InvokeText,
 }
 
 /// A target is explicit for writes. `None` means no workspace target for read_only.
@@ -92,9 +101,17 @@ impl Operation {
             (TicketKind::ModelDescriptor, Some(path)) if path.as_str() == "model.json" => {
                 Ok(Self::ReadPath(path))
             }
+            (TicketKind::ModelText, _) => Err(ProtocolError::InvalidLifecycle(
+                "model_text uses its dispatch-specific placement, not an ordinary Ticket Operation",
+            )),
             (TicketKind::ModelDescriptor, _) => Err(ProtocolError::InvalidLifecycle(
                 "model_descriptor requires exactly model.json as its read target",
             )),
+            (TicketKind::AcpAgentTurn | TicketKind::AcpAgentEdit, _) => {
+                Err(ProtocolError::InvalidLifecycle(
+                    "acp_agent_turn/acp_agent_edit use dispatch-specific placement, not an ordinary Ticket Operation",
+                ))
+            }
         }
     }
 }

@@ -62,13 +62,13 @@ function findingTime(observation: ModelCatalogObservation, index: number): strin
 .finding-row,
 .finding-heading,
 .finding-line { min-width: 0; }
-.model-inventory-section { padding: 20px; margin-top: 20px; border-color: var(--border-subtle); border-radius: var(--radius-lg); }
+.model-inventory-section { padding: var(--card-padding); margin-top: 20px; }
 .resource-heading { display: flex; align-items: center; gap: 14px; justify-content: space-between; }
 .resource-heading h2 { color: var(--text-primary); font-size: 16px; font-weight: 600; }
 .resource-heading p { margin-top: 5px; color: var(--text-secondary); font-size: 12px; line-height: 1.5; }
 .resource-heading .button { flex-shrink: 0; font-size: 13px; }
 .catalog-list { display: grid; gap: 12px; margin-top: 16px; }
-.catalog-row { padding: 16px; background: var(--bg-subtle); border: 1px solid var(--border-subtle); border-radius: var(--radius-md); }
+.catalog-row { padding: 16px; background: var(--bg-subtle); border: 1px solid var(--border-hairline); border-radius: var(--radius-md); }
 .catalog-row-heading { display: flex; align-items: flex-start; gap: 12px; justify-content: space-between; }
 .catalog-provider { color: var(--text-primary); font-size: 14.5px; font-weight: 600; line-height: 1.5; overflow-wrap: anywhere; word-break: break-word; }
 .catalog-row .status-badge,
@@ -84,7 +84,7 @@ function findingTime(observation: ModelCatalogObservation, index: number): strin
 .node-findings { margin-top: 20px; padding-top: 16px; border-top: 1px solid var(--border-subtle); }
 .node-findings-heading { color: var(--text-tertiary); font-size: 12px; font-weight: 600; letter-spacing: .03em; }
 .finding-list { display: grid; gap: 10px; margin-top: 10px; }
-.finding-row { padding: 14px; background: var(--bg-surface); border: 1px solid var(--border-subtle); border-radius: var(--radius-md); }
+.finding-row { padding: 14px; background: var(--bg-surface); border: 1px solid var(--border-hairline); border-radius: var(--radius-md); }
 .finding-heading { display: flex; gap: 12px; align-items: flex-start; justify-content: space-between; }
 .finding-heading strong { color: var(--text-secondary); font-weight: 500; font-size: 12px; line-height: 1.55; overflow-wrap: anywhere; }
 .finding-lines { margin-top: 12px; display: grid; gap: 8px; }
@@ -96,7 +96,6 @@ function findingTime(observation: ModelCatalogObservation, index: number): strin
 .inline-note,
 .node-findings .small { color: var(--text-secondary); font-size: 12px; }
 @media (max-width: 680px) {
-  .model-inventory-section { padding: 16px; }
   .resource-heading { flex-direction: column; align-items: flex-start; gap: 10px; }
   .resource-heading .button { font-size: 13px; }
   .catalog-row { padding: 14px; }

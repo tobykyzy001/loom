@@ -57,3 +57,231 @@ describe('versioned ConversationClient', () => {
     expect(parsed.runs).toBe(parsed.dispatch_runs)
   })
 })
+
+describe('Phase 1 conversation management API and optimistic state', () => {
+  it('PATCHes /conversations/{id} for rename, archive and default_project_id', async () => {
+    const fetch = vi.fn<typeof globalThis.fetch>(async () => json({
+      conversation: { id: 'conversation/exact', title: 'Renamed', default_project_id: null, status: 'archived', created_at: '2027-01-01', updated_at: '2027-01-02' },
+    }))
+    const api = new ConversationClient(new LoomClient({ token: () => 'fixture-token', fetch }))
+    const renamed = await api.update('conversation/exact', { title: 'Renamed' })
+    expect(renamed.conversation.title).toBe('Renamed')
+    await api.update('conversation/exact', { status: 'archived' })
+    await api.update('conversation/exact', { default_project_id: null })
+    await api.update('conversation/exact', { default_project_id: 'project/exact' })
+    const calls = vi.mocked(fetch).mock.calls.map(([url, init]) => ({ url: String(url), method: init?.method ?? 'GET', body: init?.body ? JSON.parse(String(init.body)) : undefined }))
+    expect(calls.map(call => [call.url, call.method])).toEqual([
+      ['/api/v1/conversations/conversation%2Fexact', 'PATCH'],
+      ['/api/v1/conversations/conversation%2Fexact', 'PATCH'],
+      ['/api/v1/conversations/conversation%2Fexact', 'PATCH'],
+      ['/api/v1/conversations/conversation%2Fexact', 'PATCH'],
+    ])
+    expect(calls[0].body).toEqual({ title: 'Renamed' })
+    expect(calls[1].body).toEqual({ status: 'archived' })
+    expect(calls[2].body).toEqual({ default_project_id: null })
+    expect(calls[3].body).toEqual({ default_project_id: 'project/exact' })
+  })
+
+  it('shows an optimistic pending turn, clears it on success and exposes error retry', async () => {
+    const json = (value: unknown, status = 200) => new Response(JSON.stringify(value), { status, headers: { 'Content-Type': 'application/json' } })
+    let release!: (value: Response) => void
+    const pendingResponse = new Promise<Response>(resolve => { release = resolve })
+    const conversation = { id: 'conv-1', title: '新会话', default_project_id: null, status: 'active', created_at: '', updated_at: '' }
+    const requests: string[] = []
+    const fetch = vi.fn<typeof globalThis.fetch>(async (url) => {
+      const path = new URL(String(url), 'http://fixture.invalid').pathname
+      requests.push(path)
+      if (path === '/api/v1/conversations/conv-1/messages') return pendingResponse
+      if (path === '/api/v1/conversations/conv-1') {
+        return json({
+          conversation: { ...conversation, title: '帮我审查仓库' },
+          turns: [{ id: 'turn-1', conversation_id: 'conv-1', sequence: 1, role: 'user', kind: 'message', content: '帮我审查仓库', dispatch_run_id: null, metadata: null, created_at: '' }],
+          dispatch_runs: [],
+        })
+      }
+      return json({ error: { code: 'unexpected', message: 'unexpected' } }, 500)
+    })
+    vi.stubGlobal('window', { localStorage: { getItem: () => null, setItem: () => {}, removeItem: () => {}, get length() { return 0 }, key: () => null } })
+    vi.stubGlobal('fetch', fetch as unknown as typeof globalThis.fetch)
+    vi.resetModules()
+    const workspace = await import('../src/state/workspace')
+    const { state } = await import('../src/state/core')
+    state.credentialState = 'valid'
+    workspace.conversationState.selectedConversationId = 'conv-1'
+    workspace.conversationState.detail = { conversation, turns: [], dispatch_runs: [], runs: [] }
+    workspace.conversationState.conversations = [conversation]
+
+    const sending = workspace.sendConversationMessage({ content: '帮我审查仓库', planner_mode: 'auto' })
+    // Immediately visible as an optimistic pending bubble with `sending` status.
+    expect(workspace.conversationState.pendingTurn).toMatchObject({ conversationId: 'conv-1', content: '帮我审查仓库', status: 'sending' })
+    release(json({
+      user_turn: { id: 'turn-1', conversation_id: 'conv-1', sequence: 1, role: 'user', kind: 'message', content: '帮我审查仓库', dispatch_run_id: null, metadata: null, created_at: '' },
+      result: { concierge_turn_id: 'turn-2', dispatch_run: null, conversation_title: '帮我审查仓库' },
+    }))
+    expect(await sending).toBe(true)
+    expect(workspace.conversationState.pendingTurn).toBeNull()
+    expect(workspace.conversationState.detail?.conversation.title).toBe('帮我审查仓库')
+    expect(workspace.conversationState.conversations[0].title).toBe('帮我审查仓库')
+  })
+
+  it('keeps a failed pending turn, retries it without duplicating and clears on success', async () => {
+    const json = (value: unknown, status = 200) => new Response(JSON.stringify(value), { status, headers: { 'Content-Type': 'application/json' } })
+    let fail = true
+    const conversation = { id: 'conv-1', title: '会话', default_project_id: null, status: 'active', created_at: '', updated_at: '' }
+    const fetch = vi.fn<typeof globalThis.fetch>(async (url) => {
+      const path = new URL(String(url), 'http://fixture.invalid').pathname
+      if (path === '/api/v1/conversations/conv-1/messages') {
+        if (fail) return json({ error: { code: 'concierge_llm_unavailable', message: '服务暂不可用' } }, 503)
+        return json({
+          user_turn: { id: 'turn-1', conversation_id: 'conv-1', sequence: 1, role: 'user', kind: 'message', content: '再试一次', dispatch_run_id: null, metadata: null, created_at: '' },
+          result: { concierge_turn_id: 'turn-2', dispatch_run: null },
+        })
+      }
+      if (path === '/api/v1/conversations/conv-1') return json({ conversation, turns: [], dispatch_runs: [] })
+      return json({ error: { code: 'unexpected', message: 'unexpected' } }, 500)
+    })
+    vi.stubGlobal('window', { localStorage: { getItem: () => null, setItem: () => {}, removeItem: () => {}, get length() { return 0 }, key: () => null } })
+    vi.stubGlobal('fetch', fetch as unknown as typeof globalThis.fetch)
+    vi.resetModules()
+    const workspace = await import('../src/state/workspace')
+    const { state } = await import('../src/state/core')
+    state.credentialState = 'valid'
+    workspace.conversationState.selectedConversationId = 'conv-1'
+    workspace.conversationState.detail = { conversation, turns: [], dispatch_runs: [], runs: [] }
+    workspace.conversationState.conversations = [conversation]
+
+    expect(await workspace.sendConversationMessage({ content: '再试一次', planner_mode: 'auto' })).toBe(false)
+    expect(workspace.conversationState.pendingTurn).toMatchObject({ status: 'error', content: '再试一次' })
+    expect(workspace.conversationState.pendingTurn?.errorMessage).toContain('服务暂不可用')
+    fail = false
+    expect(await workspace.retryPendingMessage()).toBe(true)
+    expect(workspace.conversationState.pendingTurn).toBeNull()
+  })
+
+  it('captures the unconfigured setup draft and re-sends it after configuration', async () => {
+    const json = (value: unknown, status = 200) => new Response(JSON.stringify(value), { status, headers: { 'Content-Type': 'application/json' } })
+    const conversation = { id: 'conv-1', title: '新会话', default_project_id: null, status: 'active', created_at: '', updated_at: '' }
+    const setupReply = {
+      user_turn: { id: 'turn-1', conversation_id: 'conv-1', sequence: 1, role: 'user', kind: 'message', content: '你好', dispatch_run_id: null, metadata: null, created_at: '' },
+      result: { concierge_turn_id: 'turn-2', dispatch_run: null },
+    }
+    let messages = 0
+    const fetch = vi.fn<typeof globalThis.fetch>(async (url) => {
+      const path = new URL(String(url), 'http://fixture.invalid').pathname
+      if (path === '/api/v1/conversations/conv-1/messages') {
+        messages++
+        return json(setupReply)
+      }
+      if (path === '/api/v1/conversations/conv-1') {
+        return json({
+          conversation,
+          turns: [
+            setupReply.user_turn,
+            { id: 'turn-2', conversation_id: 'conv-1', sequence: 2, role: 'concierge', kind: 'message', content: '当前尚未配置 Concierge 模型大脑。', dispatch_run_id: null, metadata: { source: 'concierge_setup' }, created_at: '' },
+          ],
+          dispatch_runs: [],
+        })
+      }
+      return json({ error: { code: 'unexpected', message: 'unexpected' } }, 500)
+    })
+    vi.stubGlobal('window', { localStorage: { getItem: () => null, setItem: () => {}, removeItem: () => {}, get length() { return 0 }, key: () => null } })
+    vi.stubGlobal('fetch', fetch as unknown as typeof globalThis.fetch)
+    vi.resetModules()
+    const workspace = await import('../src/state/workspace')
+    const { state } = await import('../src/state/core')
+    state.credentialState = 'valid'
+    workspace.conversationState.selectedConversationId = 'conv-1'
+    workspace.conversationState.detail = { conversation, turns: [], dispatch_runs: [], runs: [] }
+    workspace.conversationState.conversations = [conversation]
+    expect(await workspace.sendConversationMessage({ content: '你好', planner_mode: 'auto' })).toBe(true)
+    expect(workspace.conversationState.lastUnconfiguredDraft).toEqual({ conversationId: 'conv-1', content: '你好', planner_mode: 'auto' })
+    expect(await workspace.resendUnconfiguredDraft()).toBe(true)
+    expect(messages).toBe(2)
+  })
+
+  it('renames and archives a conversation through PATCH and syncs the list and detail', async () => {
+    const json = (value: unknown, status = 200) => new Response(JSON.stringify(value), { status, headers: { 'Content-Type': 'application/json' } })
+    const base = { id: 'conv-1', title: '旧标题', default_project_id: null, status: 'active', created_at: '', updated_at: '' }
+    const other = { id: 'conv-2', title: '另一个会话', default_project_id: null, status: 'active', created_at: '', updated_at: '' }
+    const fetch = vi.fn<typeof globalThis.fetch>(async (url, init) => {
+      const path = new URL(String(url), 'http://fixture.invalid').pathname
+      if (path === '/api/v1/conversations/conv-1' && init?.method === 'PATCH') {
+        const body = JSON.parse(String(init.body)) as { title?: string; status?: 'active' | 'archived' }
+        return json({ conversation: { ...base, ...body } })
+      }
+      if (path === '/api/v1/conversations/conv-2' && init?.method === 'PATCH') {
+        const body = JSON.parse(String(init.body)) as { status?: 'active' | 'archived' }
+        return json({ conversation: { ...other, ...body } })
+      }
+      if (path === '/api/v1/conversations/conv-2') {
+        return json({ conversation: { ...other }, turns: [], dispatch_runs: [] })
+      }
+      if (path === '/api/v1/conversations/conv-1') {
+        return json({ conversation: { ...base, status: 'archived' }, turns: [], dispatch_runs: [] })
+      }
+      return json({ error: { code: 'unexpected', message: 'unexpected' } }, 500)
+    })
+    vi.stubGlobal('window', { localStorage: { getItem: () => null, setItem: () => {}, removeItem: () => {}, get length() { return 0 }, key: () => null } })
+    vi.stubGlobal('fetch', fetch as unknown as typeof globalThis.fetch)
+    vi.resetModules()
+    const workspace = await import('../src/state/workspace')
+    const { state } = await import('../src/state/core')
+    state.credentialState = 'valid'
+    workspace.conversationState.selectedConversationId = 'conv-1'
+    workspace.conversationState.detail = { conversation: { ...base }, turns: [], dispatch_runs: [], runs: [] }
+    workspace.conversationState.conversations = [{ ...base }, { ...other }]
+    expect(await workspace.renameConversation('conv-1', '  新标题  ')).toBe(true)
+    expect(workspace.conversationState.conversations[0].title).toBe('新标题')
+    expect(workspace.conversationState.detail?.conversation.title).toBe('新标题')
+    // Blank titles are rejected locally without a request.
+    const before = vi.mocked(fetch).mock.calls.length
+    expect(await workspace.renameConversation('conv-1', '   ')).toBe(false)
+    expect(vi.mocked(fetch).mock.calls.length).toBe(before)
+    expect(await workspace.setConversationArchived('conv-1', true)).toBe(true)
+    expect(workspace.conversationState.conversations[0].status).toBe('archived')
+    // Archiving the selected conversation moves to the next active one instead
+    // of leaving the user stuck on the archived record.
+    expect(workspace.conversationState.selectedConversationId).toBe('conv-2')
+    expect(workspace.conversationState.detail?.conversation.id).toBe('conv-2')
+    expect(workspace.conversationState.detail?.conversation.status).toBe('active')
+    // Archived conversations remain readable and explicitly selectable.
+    expect(await workspace.selectConversation('conv-1')).toBe(true)
+    expect(workspace.conversationState.detail?.conversation.status).toBe('archived')
+    // Restoring an archived conversation is an explicit PATCH back to active.
+    expect(await workspace.setConversationArchived('conv-1', false)).toBe(true)
+    expect(workspace.conversationState.detail?.conversation.status).toBe('active')
+  })
+
+  it('archives the last selected conversation into the draft state and creates no empty record', async () => {
+    const json = (value: unknown, status = 200) => new Response(JSON.stringify(value), { status, headers: { 'Content-Type': 'application/json' } })
+    const base = { id: 'conv-1', title: '唯一会话', default_project_id: null, status: 'active', created_at: '', updated_at: '' }
+    let created = 0
+    const fetch = vi.fn<typeof globalThis.fetch>(async (url, init) => {
+      const path = new URL(String(url), 'http://fixture.invalid').pathname
+      if (path === '/api/v1/conversations/conv-1' && init?.method === 'PATCH') {
+        const body = JSON.parse(String(init.body)) as { status?: 'active' | 'archived' }
+        return json({ conversation: { ...base, ...body } })
+      }
+      if (path === '/api/v1/conversations' && init?.method === 'POST') {
+        created += 1
+        return json({ conversation: { ...base, id: 'conv-new', title: '新会话' } })
+      }
+      return json({ error: { code: 'unexpected', message: 'unexpected' } }, 500)
+    })
+    vi.stubGlobal('window', { localStorage: { getItem: () => null, setItem: () => {}, removeItem: () => {}, get length() { return 0 }, key: () => null } })
+    vi.stubGlobal('fetch', fetch as unknown as typeof globalThis.fetch)
+    vi.resetModules()
+    const workspace = await import('../src/state/workspace')
+    const { state } = await import('../src/state/core')
+    state.credentialState = 'valid'
+    workspace.conversationState.selectedConversationId = 'conv-1'
+    workspace.conversationState.detail = { conversation: { ...base }, turns: [], dispatch_runs: [], runs: [] }
+    workspace.conversationState.conversations = [{ ...base }]
+    expect(await workspace.setConversationArchived('conv-1', true)).toBe(true)
+    expect(workspace.conversationState.conversations[0].status).toBe('archived')
+    expect(workspace.conversationState.selectedConversationId).toBeNull()
+    expect(workspace.conversationState.detail).toBeNull()
+    expect(workspace.conversationState.draftNewConversation).toBe(true)
+    expect(created).toBe(0)
+  })
+})

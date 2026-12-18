@@ -104,6 +104,20 @@ impl Bindings {
         Ok(Self { entries })
     }
 
+    /// Explicit `Some` lookup without the "not configured" error wrapper, used
+    /// by the two-set workspace authority.
+    pub fn lookup(&self, project_id: &str) -> Option<&Path> {
+        self.entries.get(project_id).map(PathBuf::as_path)
+    }
+
+    /// All explicit `ProjectId -> root` bindings in deterministic order.
+    pub fn explicit_roots(&self) -> Vec<(&Path, &str)> {
+        self.entries
+            .iter()
+            .map(|(project_id, root)| (root.as_path(), project_id.as_str()))
+            .collect()
+    }
+
     pub fn require(&self, project_id: &str) -> Result<&Path> {
         self.entries
             .get(project_id)

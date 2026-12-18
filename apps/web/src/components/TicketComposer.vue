@@ -87,7 +87,7 @@ function submit() {
     <div class="inline-note live-budget-note" :class="{ 'is-collapsed': !budgetEnabled }"><AppIcon name="shield" :size="15" /><span>此处只提交 budget_policy 上限，不会选择或启动付费 Provider；真实执行仍以中心能力、授权和明确配置为准。</span></div>
     <div v-if="!isNew" class="inline-note composer-existing"><AppIcon name="activity" :size="16" />你正在查看一个已创建的任务。请在下方检查状态，或从右上角新建任务。</div>
     <p v-if="error || (localError && form.objective)" class="form-error" role="alert">{{ error || localError }}</p>
-    <div class="composer-submit">
+    <div class="ticket-composer-submit">
       <span class="muted small">创建后等待匹配的执行授权。<kbd class="shortcut">⌘ ↵</kbd></span>
       <button class="button primary submit-button" :disabled="busy || !!localError" title="" @click="submit">
         <span v-if="busy" class="spinner" /><AppIcon v-else name="send" :size="16" />{{ busy ? '正在创建…' : '开始任务' }}
@@ -97,7 +97,7 @@ function submit() {
 </template>
 
 <style scoped>
-.live-budget-note { background: #f8f7fb; }
+.live-budget-note { background: var(--bg-subtle); }
 .live-budget-note strong { font-weight: 650; }
 .live-budget-note span { min-width: 0; }
 </style>

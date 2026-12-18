@@ -3,7 +3,7 @@ import { LlmAdapter } from '@deepseek-ai/dsh-llm'
 // No HTTP client, credentials, source-file reads, process execution or ToolResult
 // construction live here. DSH's actual public tools perform every side effect.
 const textOf = message => (message?.content || []).filter(block => block?.type === 'text').map(block => block.text).join('\n')
-const objectiveOf = messages => messages.filter(message => message?.role === 'user').map(textOf).find(value => value.includes('run node --test') || value.includes('docs/source.md')) || ''
+const objectiveOf = messages => messages.filter(message => message?.role === 'user').map(textOf).find(value => /(?:run|运行) node --test/.test(value) || value.includes('docs/source.md')) || ''
 function *tool(id, name, args) {
   const serialized = JSON.stringify(args)
   yield { type: 'block-start', index: 0, blockType: 'tool-call' }
@@ -36,10 +36,10 @@ class OrdinaryReadAdapter extends LlmAdapter {
       yield *assistant('Alpha adds auditable local artifacts. Beta remains a draft.')
       return
     }
-    if (!objective.includes('run node --test')) throw new Error('Offline ordinary provider only handles explicit bounded ordinary document/code scenarios')
+    if (!/(?:run|运行) node --test/.test(objective)) throw new Error('Offline ordinary provider only handles explicit bounded ordinary document/code scenarios')
     const target = objective.match(/\b(?:inspect|correct|edit|change)\s+(src\/[A-Za-z0-9._/-]+\.js)\b/i)?.[1]
       || objective.match(/\b(src\/[A-Za-z0-9._/-]+\.js)\b/)?.[1]
-    const test = objective.match(/run (node --test [A-Za-z0-9._/-]+\.js)/)?.[1]
+    const test = objective.match(/(?:run|运行) (node --test [A-Za-z0-9._/-]+\.js)/)?.[1]
     if (!target || !test) throw new Error('Offline ordinary code objective must identify one source and explicit node test')
     const edits = toolCalls.filter(name => name === 'edit').length
     const writes = toolCalls.filter(name => name === 'write').length

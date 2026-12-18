@@ -720,10 +720,16 @@ fn validate_read_outcome(
     let evidence = report_evidence
         .as_array()
         .context("read Report evidence is the existing SessionRef array")?;
-    if evidence.len() != 1 {
+    let session_refs = evidence
+        .iter()
+        .filter(|record| {
+            !(record["kind"] == "budget_guard" && record["schema"] == "loom.worker-budget-guard.v1")
+        })
+        .collect::<Vec<_>>();
+    if session_refs.len() != 1 {
         bail!("a bounded read needs exactly one existing SessionRef and no auxiliary raw proof");
     }
-    let session_ref: SessionEvidence = decode(evidence[0].clone(), "report SessionRef")?;
+    let session_ref: SessionEvidence = decode(session_refs[0].clone(), "report SessionRef")?;
     validate_session(&session_ref)?;
     if session_ref.session_id != proof["session"]["session_id"]
         || session_ref.host_api != proof["session"]["host_api"]
@@ -2167,6 +2173,46 @@ mod tests {
             &json!([report_ref]),
         );
         assert!(accepted.is_ok(), "valid read report rejected: {accepted:?}");
+        let budget_guard = json!({
+            "kind":"budget_guard", "schema":"loom.worker-budget-guard.v1",
+            "budget_version":1, "reason":null, "token_accounting_complete":true,
+            "provider":"loom-stub", "model":"loom-stub-v1"
+        });
+        let with_budget_guard = validate_outcome_with_evidence(
+            &store,
+            "ticket",
+            "assignment",
+            &[json!(artifact_id)],
+            &[],
+            "succeeded",
+            false,
+            &json!([public["session"].clone(), budget_guard.clone()]),
+        );
+        assert!(with_budget_guard.is_ok(), "a typed public budget guard must not replace the read Report SessionRef: {with_budget_guard:?}");
+        for (extra_index, extra) in [
+            json!({"text":"auxiliary raw proof"}),
+            json!({"kind":"budget_guard","schema":"not-a-budget-guard"}),
+            public["session"].clone(),
+        ]
+        .into_iter()
+        .enumerate()
+        .map(|(extra_index, extra)| (extra_index, serde_json::to_value(extra).unwrap()))
+        {
+            assert!(
+                validate_outcome_with_evidence(
+                    &store,
+                    "ticket",
+                    "assignment",
+                    &[json!(artifact_id)],
+                    &[],
+                    "succeeded",
+                    false,
+                    &json!([public["session"].clone(), extra]),
+                )
+                .is_err(),
+                "auxiliary Report evidence index {extra_index} must be rejected"
+            );
+        }
         validate_outcome_with_evidence(
             &store,
             "ticket",

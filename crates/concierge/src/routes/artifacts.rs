@@ -231,6 +231,8 @@ pub(crate) async fn artifact_upload(
     };
     let mut lineage = Vec::new();
     let mut store = state.lock()?;
+    let dispatch_parents =
+        crate::dispatch::parent_refs_for_assignment(&store, ticket_id_from_body(&body))?;
     if metadata["parents"].is_object()
         || metadata["parents"].is_string()
         || metadata["parents"].is_number()
@@ -240,8 +242,10 @@ pub(crate) async fn artifact_upload(
             "Artifact parents must be an empty list or an explicit bounded SourceRef",
         ));
     }
-    if (!metadata["artifact_ref"].is_null() && !metadata["artifact_ref"].is_object())
+    if dispatch_parents.is_none()
+        && (!metadata["artifact_ref"].is_null() && !metadata["artifact_ref"].is_object())
         || (metadata["artifact_ref"].is_null()
+            && dispatch_parents.is_none()
             && metadata["parents"]
                 .as_array()
                 .is_some_and(|parents| !parents.is_empty()))
@@ -265,6 +269,83 @@ pub(crate) async fn artifact_upload(
     if let Some(input) = crate::pipeline::input_for_assignment(&store, ticket_id)? {
         if metadata["artifact_ref"] != input["artifact_ref"] {
             return Err(ApiError::denied("artifact_lineage", "A derived Assignment requires its exact server-selected parent artifact, not a familiar sibling"));
+        }
+    }
+    if let Some(expected) = &dispatch_parents {
+        let expected = expected
+            .iter()
+            .map(serde_json::to_value)
+            .collect::<Result<Vec<_>, _>>()?;
+        let expected_ids = expected
+            .iter()
+            .map(|reference| reference["artifact_id"].clone())
+            .collect::<Vec<_>>();
+        let supplied_refs = metadata["artifact_refs"]
+            .as_array()
+            .filter(|references| references.len() == expected.len())
+            .map(|references| {
+                references
+                    .iter()
+                    .zip(&expected)
+                    .all(|(supplied, selected)| {
+                        // DispatchUpstreamInput carries the protocol ArtifactRef
+                        // without a wire discriminator. Native DSH output uses the
+                        // same bounded ref with an explicit `artifact_ref` kind.
+                        // Accept either spelling without weakening any identity,
+                        // hash, lineage or exact-field check.
+                        let mut supplied = supplied.clone();
+                        let object = supplied.as_object_mut();
+                        let discriminator = object
+                            .as_ref()
+                            .and_then(|fields| fields.get("type").cloned());
+                        if discriminator
+                            .as_ref()
+                            .is_some_and(|kind| kind != "artifact_ref")
+                        {
+                            return false;
+                        }
+                        if let Some(fields) = object {
+                            fields.remove("type");
+                        }
+                        supplied == *selected
+                    })
+            })
+            .unwrap_or(false);
+        if !supplied_refs
+            || metadata["parents"].as_array() != Some(&expected_ids)
+            || !metadata["artifact_ref"].is_null()
+        {
+            return Err(ApiError::denied(
+                "artifact_lineage",
+                "Dispatch output requires the exact server-selected artifact_refs and UUID parents array for every declared upstream Stage",
+            ));
+        }
+        for reference in expected {
+            let id = reference["artifact_id"].as_str().unwrap_or_default();
+            let parent = store.get("artifacts", id)?.ok_or_else(|| {
+                ApiError::denied(
+                    "artifact_lineage",
+                    "Selected upstream Artifact does not exist",
+                )
+            })?;
+            if reference["ticket_id"] != parent["ticket_id"]
+                || reference["assignment_id"] != parent["assignment_id"]
+                || reference["origin_node_id"] != parent["origin_node_id"]
+                || reference["sha256"] != parent["sha256"]
+                || reference["location"] != parent["location"]
+                || reference["size_bytes"] != parent["size_bytes"]
+            {
+                return Err(ApiError::denied(
+                    "artifact_lineage",
+                    "Selected upstream reference does not match immutable producer evidence",
+                ));
+            }
+            lineage.push(json!({
+                "type":"artifact_ref", "artifact_id":id,"origin_node_id":parent["origin_node_id"],
+                "sha256":parent["sha256"],"component_sha256":digest,
+                "source_location":parent["location"],"source_ticket_id":parent["ticket_id"],
+                "artifact_ref":reference,"parents":parent["lineage"]
+            }));
         }
     }
     if let Some(reference) = metadata["artifact_ref"].as_object() {
@@ -442,6 +523,10 @@ pub(crate) async fn artifact_upload(
     Ok(Json(
         json!({"artifact_id":artifact,"ticket_id":ticket,"assignment_id":assignment,"origin_node_id":node,"name":current["name"],"media_type":current["media_type"],"size_bytes":data.len(),"sha256":digest,"location":format!("loom://artifact/{artifact}")}),
     ))
+}
+
+fn ticket_id_from_body(body: &Value) -> &str {
+    body["ticket_id"].as_str().unwrap_or_default()
 }
 
 pub(crate) fn effect_story_is_unchanged(

@@ -52,8 +52,10 @@ async function setup(fixture: Fixture, initialGrants: Grant[] = [originalGrant])
     if (path === `/api/v1/grants/${encodeURIComponent(GRANT_ID)}/revoke` && method === 'POST') {
       return fixture.revoke ?? json({ revoked: true, grant_id: GRANT_ID })
     }
-    const resource = path.slice('/api/v1/'.length) as 'projects' | 'nodes' | 'memories' | 'grants' | 'candidates'
+    const resource = path.slice('/api/v1/'.length) as 'projects' | 'nodes' | 'memories' | 'grants' | 'candidates' | 'memory-suggestions' | 'agent-skills'
     if (method !== 'GET') return failure(500)
+    if (resource === 'memory-suggestions') return json({ suggestions: [] })
+    if (resource === 'agent-skills') return json({ skills: [] })
     if (resource === 'grants') return fixture.grants ?? json({ grants: [revokedGrant] })
     return await (fixture.resources?.[resource] ?? json(resource === 'nodes' ? { nodes: [] } : resource === 'memories' ? { memories: [] } : resource === 'candidates' ? { candidates: [] } : { projects: [] }))
   })
@@ -117,7 +119,7 @@ describe('authenticated workspace Grant revocation', () => {
     })
     expect(workspace.requests.map(request => `${request.method} ${request.path}`)).toEqual([
       `POST /api/v1/grants/${encodeURIComponent(GRANT_ID)}/revoke`,
-      'GET /api/v1/nodes', 'GET /api/v1/memories', 'GET /api/v1/grants', 'GET /api/v1/candidates',
+      'GET /api/v1/nodes', 'GET /api/v1/memories', 'GET /api/v1/grants', 'GET /api/v1/candidates', 'GET /api/v1/memory-suggestions', 'GET /api/v1/agent-skills',
     ])
     expect(workspace.requests.every(request => request.authorization === `Bearer ${CLIENT_TOKEN}`)).toBe(true)
     expect(workspace.state.grants).toEqual([revokedGrant])

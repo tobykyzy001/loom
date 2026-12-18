@@ -8,13 +8,14 @@ import AppIcon from '../components/AppIcon.vue'
 import ModelInventorySection from '../components/ModelInventorySection.vue'
 import EmptyState from '../components/EmptyState.vue'
 import ConsolePageHeader from '../components/ConsolePageHeader.vue'
-import type { ModelInventoryData } from '../api/types'
+import type { DiscoveredWorkspace, ModelInventoryData } from '../api/types'
+import { detectedAgentBadge, detectedAgentKey, isAcpWorker, nodeDetectedAgents, nodeWorkspaceEntries, nodeWorkerIds, workerHarnessLabel, workspaceBadge, workspaceMarkerLabel, workspaceNeedsBinding, workspaceSourceLabel } from '../lib/workspaceDiscovery'
 
 type Nodes = LoomNode[]
 const props = withDefaults(defineProps<{ nodes: Nodes; projects?: Project[]; grants?: Grant[]; evaluations?: Record<string, ImageEvaluationState>; busy?: boolean; revokeBusy?: boolean; revokeError?: string; loading?: boolean; inventory?: ModelInventoryData | null; inventoryLoading?: boolean; inventoryError?: string }>(), {
   projects: () => [], grants: () => [], evaluations: () => ({}),
 })
-const emit = defineEmits<{ enroll: []; revoke: [node: LoomNode]; 'refresh-inventory': []; 'assess-image': [{ node: LoomNode; grant: Grant }] }>()
+const emit = defineEmits<{ enroll: []; revoke: [node: LoomNode]; 'refresh-inventory': []; 'assess-image': [{ node: LoomNode; grant: Grant }]; 'adopt-workspace': [{ node: LoomNode; workspace: DiscoveredWorkspace }] }>()
 const copied = ref(false)
 const copyError = ref(false)
 const enrollment = ref<{ code?: string; expires_at?: string } | null>(null)
@@ -89,9 +90,26 @@ function workerSummary(worker: NodeWorkerSummary): string {
     .filter((value): value is string => Boolean(value?.trim()))
     .join(' · ') || '详情未提供'
 }
+function workerLabel(worker: NodeWorkerSummary): string {
+  const id = worker.worker_id ?? worker.id ?? 'worker'
+  return isAcpWorker(worker) ? `acp · ${id} · ${workerHarnessLabel(worker.harness_kind)}` : id
+}
+const nodeDetected = (node: LoomNode) => nodeDetectedAgents(node)
 function requestRevoke(node: LoomNode) {
   // A shared Node ID is not enough authority to choose an installation.
   if (node.installation_id) emit('revoke', node)
+}
+const nodeWorkspaces = (node: LoomNode) => nodeWorkspaceEntries(node)
+const workspaceWorkerIds = (node: LoomNode) => nodeWorkerIds(node)
+function canAdopt(node: LoomNode, workspace: DiscoveredWorkspace) {
+  return !revoked(node) && Boolean(node.installation_id) && workspace.status === 'ok'
+}
+function needsBinding(node: LoomNode, workspace: DiscoveredWorkspace) {
+  return !revoked(node) && workspaceNeedsBinding(workspace, workspaceWorkerIds(node))
+}
+function adoptWorkspace(node: LoomNode, workspace: DiscoveredWorkspace) {
+  if (!canAdopt(node, workspace)) return
+  emit('adopt-workspace', { node, workspace })
 }
 const hasFreshSnapshot = (node: LoomNode) => nodeOnline(node)
 const factLabels: Record<string, string> = { 'hardware.os': '系统', 'hardware.arch': '架构', 'hardware.memory_bytes': '内存', 'model.adapter': '模型适配' }
@@ -136,7 +154,7 @@ defineExpose({ setEnrollment })
       <div class="sr-only" aria-hidden="true" data-device-online-count><span class="summary-number"><strong>{{ onlineCount(nodes) }}</strong></span><span class="device-summary-counts">{{ onlineCount(nodes) }} 当前在线节点 · {{ nodes.length }} 已注册总节点 · {{ associatedGrantCount() }} 已关联有效授权</span></div>
       <EmptyState v-if="!loading && !nodes.length" icon="devices" title="还没有已注册的设备" description="请安装并主动注册 Local Node。配对码不等于任务权限，也不会自动安装任何插件。" />
       <div v-else-if="nodes.length" class="node-list">
-        <article v-for="node in nodes" :key="nodeIdentityKey(node)" :data-installation-id="node.installation_id" class="node-item" :class="{ 'is-active': !revoked(node) && nodeOnline(node), 'is-stale': staleSnapshot(node), 'is-revoked': revoked(node) }">
+        <article v-for="node in nodes" :key="nodeIdentityKey(node)" :data-installation-id="node.installation_id" class="card node-item" :class="{ 'is-active': !revoked(node) && nodeOnline(node), 'is-stale': staleSnapshot(node), 'is-revoked': revoked(node) }">
           <div class="node-main">
             <span class="node-avatar" :class="{ offline: !nodeOnline(node), revoked: revoked(node) }"><AppIcon name="devices" :size="20" /></span>
             <div class="node-body">
@@ -168,7 +186,7 @@ defineExpose({ setEnrollment })
                   <div><dt>Node ID</dt><dd class="mono">{{ node.node_id ?? node.id }}</dd></div>
                   <div v-if="node.installation_id"><dt>Installation ID</dt><dd class="mono">{{ node.installation_id }}</dd></div>
                   <div v-if="nodeRegisteredAt(node)"><dt>注册时间</dt><dd><time :datetime="nodeRegisteredAt(node)">{{ formatTime(nodeRegisteredAt(node), true) }}</time></dd></div>
-                  <div v-for="(worker, index) in nodeWorkers(node)" :key="worker.worker_id ?? worker.id ?? index"><dt>Worker {{ index + 1 }}</dt><dd class="mono">{{ workerSummary(worker) }}</dd></div>
+                  <div v-for="(worker, index) in nodeWorkers(node)" :key="worker.worker_id ?? worker.id ?? index"><dt>Worker {{ index + 1 }} <span v-if="isAcpWorker(worker)" class="acp-worker-tag">acp:*</span></dt><dd class="mono" :data-worker-id="worker.worker_id ?? worker.id">{{ workerLabel(worker) }} · {{ workerSummary(worker) }}</dd></div>
                 </dl>
               </details>
             </div>
@@ -184,6 +202,40 @@ defineExpose({ setEnrollment })
             :error="evaluations[`${node.id}/${node.installation_id}`]?.error"
             :busy="evaluations[`${node.id}/${node.installation_id}`]?.busy"
             @assess="input => emit('assess-image', input)" />
+          <section v-if="nodeDetected(node).length" class="node-detected-agents" aria-label="检测到的 ACP Agent" :data-node-detected-agents="node.node_id ?? node.id">
+            <header class="node-workspaces-head"><AppIcon name="devices" :size="15" /><strong>ACP Agent（只读探测）</strong><span class="muted small">探测不等于已启用，也不产生任何 Grant</span></header>
+            <ul class="detected-agent-list">
+              <li v-for="agent in nodeDetected(node)" :key="detectedAgentKey(agent)" class="detected-agent-row" :data-agent-key="detectedAgentKey(agent)" :data-agent-state="detectedAgentBadge(agent).state">
+                <div class="detected-agent-main">
+                  <strong>{{ detectedAgentKey(agent) }}</strong>
+                  <span class="workspace-source">{{ agent.harness_kind }}</span>
+                  <span v-if="isAcpWorker({ harness_kind: agent.harness_kind })" class="acp-worker-tag">acp:*</span>
+                  <span class="status-indicator" :data-status="detectedAgentBadge(agent).status">{{ detectedAgentBadge(agent).label }}</span>
+                </div>
+              </li>
+            </ul>
+          </section>
+          <section v-if="nodeWorkspaces(node).length" class="node-workspaces" aria-label="候选工作区" :data-node-workspaces="node.node_id ?? node.id">
+            <header class="node-workspaces-head"><AppIcon name="projects" :size="15" /><strong>候选工作区</strong><span class="muted small">只读发现，不代表已授权；需显式确认后才会登记为项目</span></header>
+            <ul class="workspace-list">
+              <li v-for="workspace in nodeWorkspaces(node)" :key="workspace.workspace_id" class="workspace-row" :data-workspace-id="workspace.workspace_id" :data-workspace-status="workspace.status">
+                <div class="workspace-row-main">
+                  <div class="workspace-row-title">
+                    <strong>{{ workspace.name }}</strong>
+                    <span class="status-indicator" :data-status="workspaceBadge(workspace).status" :data-workspace-badge="workspaceBadge(workspace).kind">{{ workspaceBadge(workspace).label }}</span>
+                    <span class="workspace-source">{{ workspaceSourceLabel(workspace.source) }}</span>
+                    <span v-for="marker in workspace.markers ?? []" :key="marker" class="workspace-marker">{{ workspaceMarkerLabel(marker) }}</span>
+                  </div>
+                  <code class="workspace-path mono" :title="workspace.canonical_path">{{ workspace.canonical_path }}</code>
+                </div>
+                <div class="workspace-row-actions">
+                  <button v-if="canAdopt(node, workspace) && !workspace.managed_project_id" class="button secondary small-button" data-adopt-workspace :data-workspace-id="workspace.workspace_id" @click="adoptWorkspace(node, workspace)">纳管为项目…</button>
+                  <button v-else-if="needsBinding(node, workspace)" class="button secondary small-button" data-adopt-workspace :data-workspace-id="workspace.workspace_id" @click="adoptWorkspace(node, workspace)">补充绑定 / 授权…</button>
+                  <span v-else-if="workspace.status !== 'ok'" class="muted small workspace-disabled-note">目录缺失，不可纳管</span>
+                </div>
+              </li>
+            </ul>
+          </section>
         </article>
       </div>
     </div>
@@ -217,16 +269,11 @@ defineExpose({ setEnrollment })
   display: flex;
   flex-direction: column;
   gap: 14px;
-  padding: 16px;
-  background: var(--bg-surface);
-  border: 1px solid var(--border-subtle);
-  border-radius: var(--radius-lg);
-  box-shadow: inset 3px 0 0 var(--neutral-dot), var(--shadow-card);
-  transition: border-color .16s, box-shadow .16s;
 }
-.node-item.is-active { box-shadow: inset 3px 0 0 var(--success-dot), var(--shadow-card); }
-.node-item.is-stale { box-shadow: inset 3px 0 0 var(--warning-dot), var(--shadow-card); }
-.node-item.is-revoked { background: var(--bg-subtle); box-shadow: inset 3px 0 0 var(--neutral-dot); }
+/* Status is carried by the existing dot/badge indicators, not a left colour bar. */
+.node-item.is-active { box-shadow: var(--card-shadow); }
+.node-item.is-stale { border-color: var(--card-border); }
+.node-item.is-revoked { background: var(--bg-revoked); border-color: var(--border-hairline); box-shadow: none; }
 .node-item.is-revoked .node-main { opacity: .72; }
 .node-main { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 14px; align-items: start; }
 .node-body { min-width: 0; }
@@ -263,13 +310,33 @@ defineExpose({ setEnrollment })
   word-break: break-word;
 }
 .node-facts { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; margin: 14px 0 0; color: var(--text-secondary); font-size: 12px; }
-.node-facts > div { display: grid; align-content: start; gap: 5px; padding: 10px; background: var(--bg-subtle); border: 1px solid var(--border-subtle); border-radius: var(--radius-md); }
+.node-facts > div { display: grid; align-content: start; gap: 5px; padding: 10px; background: var(--bg-subtle); border: 1px solid var(--border-hairline); border-radius: var(--radius-md); }
 .node-facts dt { color: var(--text-tertiary); font-size: 12px; font-weight: 500; }
 .node-facts dd { display: flex; flex-direction: column; gap: 3px; margin: 0; overflow-wrap: anywhere; word-break: break-word; }
 .fact-primary { color: var(--text-primary); font-size: 13.5px; font-weight: 600; line-height: 1.45; overflow-wrap: anywhere; }
 .fact-primary.muted { color: var(--text-secondary); font-weight: 500; }
 .fact-source { color: var(--text-tertiary); font-size: 11.5px; line-height: 1.45; overflow-wrap: anywhere; }
 .node-item > .image-assessment { width: 100%; margin-top: 0; }
+.node-workspaces { display: grid; gap: 8px; padding-top: 12px; border-top: 1px solid var(--border-subtle); }
+.node-workspaces-head { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; color: var(--text-secondary); font-size: 12px; }
+.node-workspaces-head strong { color: var(--text-primary); font-size: 12.5px; font-weight: 600; }
+.workspace-list { display: grid; gap: 8px; margin: 0; padding: 0; list-style: none; }
+.workspace-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 12px; padding: 9px 10px; background: var(--bg-subtle); border: 1px solid var(--border-hairline); border-radius: var(--radius-md); }
+.workspace-row-main { display: grid; gap: 5px; min-width: 0; flex: 1 1 260px; }
+.workspace-row-title { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; min-width: 0; }
+.workspace-row-title strong { min-width: 0; color: var(--text-primary); font-size: 13px; font-weight: 600; overflow-wrap: anywhere; }
+.workspace-path { display: block; max-width: 100%; padding: 2px 6px; color: var(--text-secondary); background: var(--bg-surface); border: 1px solid var(--border-subtle); border-radius: 4px; font-size: 11.5px; overflow-wrap: anywhere; word-break: break-all; }
+.workspace-source { padding: 2px 6px; color: var(--text-secondary); background: var(--neutral-bg); border: 1px solid var(--border-subtle); border-radius: var(--radius-sm); font-size: 11.5px; line-height: 1.45; }
+.workspace-marker { padding: 1px 5px; color: var(--text-tertiary); background: var(--bg-surface); border: 1px solid var(--border-subtle); border-radius: 4px; font-family: var(--font-mono); font-size: 11px; line-height: 1.45; }
+.workspace-row-actions { display: flex; flex-shrink: 0; align-items: center; gap: 6px; }
+.workspace-row-actions .button { white-space: nowrap; }
+.workspace-disabled-note { display: inline-block; padding: 2px 6px; }
+.node-detected-agents { display: grid; gap: 8px; padding-top: 12px; border-top: 1px solid var(--border-subtle); }
+.detected-agent-list { display: flex; flex-wrap: wrap; gap: 8px; margin: 0; padding: 0; list-style: none; }
+.detected-agent-row { min-width: 0; padding: 8px 10px; background: var(--bg-subtle); border: 1px solid var(--border-hairline); border-radius: var(--radius-md); }
+.detected-agent-main { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; min-width: 0; }
+.detected-agent-main strong { color: var(--text-primary); font-size: 13px; font-weight: 600; overflow-wrap: anywhere; }
+.acp-worker-tag { padding: 1px 6px; color: var(--brand-fg, var(--brand)); background: var(--neutral-bg); border: 1px solid var(--border-subtle); border-radius: var(--radius-sm); font-family: var(--font-mono); font-size: 11px; line-height: 1.45; }
 .node-details { margin-top: 14px; padding-top: 11px; border-top: 1px solid var(--border-subtle); }
 .node-details summary { width: fit-content; color: var(--text-secondary); cursor: pointer; font-size: 13px; }
 .node-details-list { display: grid; gap: 12px; margin: 12px 0 0; font-size: 12px; }
@@ -281,18 +348,18 @@ defineExpose({ setEnrollment })
   display: flex;
   gap: 14px;
   margin-top: 20px;
-  padding: 18px 20px;
+  padding: var(--card-padding);
   color: var(--text-secondary);
-  background: linear-gradient(180deg, var(--brand-soft) 0%, var(--bg-surface) 100%);
-  border: 1px solid var(--brand-border);
-  border-radius: var(--radius-lg);
-  box-shadow: var(--shadow-card);
+  background: var(--card-bg);
+  border: 1px solid var(--card-border);
+  border-radius: var(--card-radius);
+  box-shadow: var(--card-shadow);
 }
 .enrollment-callout > svg { flex-shrink: 0; margin-top: 2px; color: var(--brand); }
 .enrollment-callout h3 { color: var(--text-primary); font-size: 15px; }
 .enrollment-callout p { margin-top: 6px; color: var(--text-secondary); font-size: 12px; line-height: 1.6; }
 .enrollment-callout .small { font-size: 12px; }
-.enrollment-code { display: flex; gap: 6px; align-items: center; min-width: 0; margin: 13px 0; padding: 4px; background: #f8fafc; border: 1px solid #cbd5e1; border-radius: var(--radius-md); }
+.enrollment-code { display: flex; gap: 6px; align-items: center; min-width: 0; margin: 13px 0; padding: 4px; background: var(--bg-subtle); border: 1px solid var(--border-hairline); border-radius: var(--radius-md); }
 .enrollment-code code { flex: 1 1 auto; min-width: 0; max-width: 100%; padding: 8px 10px; color: var(--text-primary); background: transparent; font-size: 15px; font-weight: 600; line-height: 1.5; letter-spacing: .06em; overflow-wrap: anywhere; }
 .enrollment-code .button { flex-shrink: 0; min-height: 34px; margin: 0; padding: 6px 10px; font-size: 12px; }
 .pipeline-steps { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; margin-top: 12px; }
@@ -306,7 +373,6 @@ defineExpose({ setEnrollment })
 }
 @media (max-width: 680px) {
   .node-facts { grid-template-columns: minmax(0, 1fr); }
-  .node-item { padding: 16px; }
   .node-main { grid-template-columns: auto minmax(0, 1fr); gap: 12px; }
   .node-revocation { grid-column: 2; }
   .node-avatar { width: 36px; height: 36px; }

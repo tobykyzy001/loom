@@ -17,7 +17,7 @@ function renderPayload(url: string, headers: Headers, oldPrincipal = 'original-p
   const table: Record<string, unknown> = {
     '/api/v1/bootstrap': { client_api: 'fixture-only', principal: { display_name: name } },
     '/api/v1/projects': { projects: [] }, '/api/v1/tickets': { tickets: [] }, '/api/v1/nodes': { nodes: [] },
-    '/api/v1/memories': { memories: [] }, '/api/v1/grants': { grants: [] }, '/api/v1/candidates': { candidates: [] },
+    '/api/v1/memories': { memories: [] }, '/api/v1/grants': { grants: [] }, '/api/v1/candidates': { candidates: [] }, '/api/v1/memory-suggestions': { suggestions: [] },
     '/api/v1/preferences': { expanded: false, sender_filter: null },
   }
   return table[path] ? json(table[path]) : json({ error: { code: 'unexpected_fixture_route', message: 'Unexpected route' } }, 500)

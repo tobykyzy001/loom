@@ -1,6 +1,6 @@
-import type { ArtifactRef, BudgetPolicy, TicketStatus, TicketUsage } from './types'
-import type { LoomClient } from './client'
-import { listOf } from './parsing'
+import type { AppliedSkillRef, ArtifactRef, BudgetPolicy, MemorySuggestion, TicketStatus, TicketUsage } from './types'
+import { ApiError, type LoomClient } from './client'
+import { listOf, memorySuggestionsFrom } from './parsing'
 
 export const CONVERSATION_SCHEMA = 'loom.conversation.v1' as const
 export const DISPATCH_PLAN_SCHEMA = 'loom.dispatch-plan.v1' as const
@@ -8,12 +8,14 @@ export const DISPATCH_PLAN_SCHEMA = 'loom.dispatch-plan.v1' as const
 export type ConversationStatus = 'active' | 'archived' | (string & {})
 export type ConversationRole = 'user' | 'concierge' | 'system' | (string & {})
 export type ConversationTurnKind = 'message' | 'dispatch_proposal' | 'dispatch_update' | 'capability_report' | (string & {})
-export type PlannerMode = 'auto' | 'capability_heuristic' | 'gemini_live'
+export type PlannerMode = 'auto' | 'capability_heuristic' | 'gemini_live' | 'llm_live'
 export type DispatchStageKind = 'read_summary' | 'edit_file' | 'model_text' | 'dsh_agent_turn' | (string & {})
 export type DispatchRunStatus = 'proposed' | 'waiting_approval' | 'running' | 'succeeded' | 'failed'
   | 'cancelled' | 'cancel_requested' | 'reconciling' | 'budget_exceeded' | 'discarded' | (string & {})
 export type DispatchStageStatus = 'proposed' | 'waiting_upstream' | 'ready' | 'running' | 'succeeded'
   | 'failed' | 'cancelled' | 'reconciling' | 'budget_exceeded' | 'blocked_by_upstream' | (string & {})
+/** Post-run synthesis checkpoint persisted on one DispatchRun (schema v22). */
+export type DispatchSynthesisState = 'none' | 'pending' | 'running' | 'succeeded' | 'skipped' | 'failed' | (string & {})
 
 export interface Conversation {
   id: string
@@ -103,6 +105,8 @@ export interface DispatchStage {
   ticket: { status: TicketStatus | string; usage: TicketUsage | null; budget_version?: number } | null
   status: DispatchStageStatus
   budget_policy: BudgetPolicy | null
+  /** Skills applied to this stage (public {id, slug, name}); guidance only. */
+  applied_skills?: AppliedSkillRef[]
   created_at?: string
   updated_at?: string
 }
@@ -118,6 +122,10 @@ export interface DispatchRun {
   plan_digest?: string
   revision: number
   cancel_requested_at?: string | null
+  /** Post-run synthesis checkpoint: pending/running shows the "organizing reply" placeholder. */
+  synthesis_state?: DispatchSynthesisState
+  /** Turn id of the persisted post-run delivery message once synthesis succeeded. */
+  synthesis_turn_id?: string | null
   created_at?: string
   updated_at?: string
   stages: DispatchStage[]
@@ -129,20 +137,77 @@ export interface ConversationDetail {
   dispatch_runs: DispatchRun[]
   /** Compatibility alias returned by loom.conversation.v1; no additional request. */
   runs?: DispatchRun[]
+  /** Model-proposed durable Memories linked to this conversation's turns. */
+  memory_suggestions?: MemorySuggestion[]
 }
 export interface ConversationListResponse { conversations: Conversation[] }
 export interface CreateConversationResponse { conversation: Conversation }
 export interface CreateConversationInput { title?: string; default_project_id?: string }
+/** Partial update: omitted fields are unchanged; `default_project_id: null` clears the default project. */
+export interface UpdateConversationInput { title?: string; status?: 'active' | 'archived'; default_project_id?: string | null }
+export interface UpdateConversationResponse { conversation: Conversation }
 export interface ConversationMessageInput { content: string; project_id?: string; planner_mode: PlannerMode }
+/** Versioned SSE conversation stream event protocol (`loom.conversation-stream.v1`). */
+export const CONVERSATION_STREAM_EVENT_TYPES = ['turn_started', 'thinking_status', 'reply_delta', 'proposal_ready', 'memory_suggestions', 'turn_completed', 'stream_error'] as const
+export type ConversationStreamEventType = typeof CONVERSATION_STREAM_EVENT_TYPES[number]
 export interface ConversationMessageResponse {
   user_turn: ConversationTurn
-  result: { concierge_turn_id: string; dispatch_run: DispatchRun | null }
+  result: {
+    concierge_turn_id: string
+    dispatch_run: DispatchRun | null
+    /** Current conversation title after the server may have auto-derived the first-turn title. */
+    conversation_title?: string
+    /** Pending memory suggestions drafted from this turn, if any. */
+    memory_suggestions?: MemorySuggestion[]
+    /** True only when the user opted into authorized read-only auto-dispatch and every stage matched live authority. */
+    auto_dispatched?: boolean
+    auto_dispatch_error?: { code: string; message: string } | null
+  }
+}
+
+/** Concierge model brain provider kinds. API keys are never returned by the server. */
+export type LlmProviderKind = 'openai_compatible' | 'gemini'
+/** Non-secret public projection of the Concierge LLM configuration. */
+export interface ConciergeLlmConfig {
+  configured: boolean
+  provider: LlmProviderKind
+  base_url: string
+  model: string
+  has_api_key: boolean
+  api_key_hint: string | null
+  auto_dispatch_authorized_readonly: boolean
+}
+/** Partial update; omitted fields keep the saved value. `api_key: ''` or `clear_api_key: true` removes the stored key. */
+export interface ConciergeLlmUpdateInput {
+  provider?: LlmProviderKind
+  base_url?: string
+  model?: string
+  api_key?: string
+  clear_api_key?: boolean
+  auto_dispatch_authorized_readonly?: boolean
+}
+/** Optional unsaved override for POST /concierge/llm/test; omitted fields fall back to saved config. */
+export interface ConciergeLlmTestInput {
+  provider?: LlmProviderKind
+  base_url?: string
+  model?: string
+  api_key?: string
+}
+export interface ConciergeLlmTestResult {
+  ok: boolean
+  provider: LlmProviderKind
+  model: string
+  latency_ms: number
+  reply_preview?: string
+  error?: string
 }
 export type DispatchStageOverrides = Record<string, { budget_policy: BudgetPolicy }>
 export interface ApproveDispatchRunInput {
   expected_revision: number
   approve_execution: true
   provision_missing_authorizations: boolean
+  /** "Allow this run only" (ephemeral grant) intent; omitted unless explicitly true. */
+  ephemeral_grant?: boolean
   stage_overrides: DispatchStageOverrides
 }
 export interface ApproveDispatchRunResponse {
@@ -166,9 +231,40 @@ export class ConversationClient {
   list(signal?: AbortSignal) { return this.client.get<ConversationListResponse>('/conversations', signal) }
   create(input: CreateConversationInput = {}) { return this.client.post<CreateConversationResponse>('/conversations', input) }
   get(id: string, signal?: AbortSignal) { return this.client.get<ConversationDetail>(`/conversations/${idPart(id)}`, signal) }
+  /** Rename, archive/restore, or change the default project of a conversation. */
+  update(id: string, input: UpdateConversationInput) {
+    return this.client.patch<UpdateConversationResponse>(`/conversations/${idPart(id)}`, input)
+  }
   message(id: string, input: ConversationMessageInput) { return this.client.post<ConversationMessageResponse>(`/conversations/${idPart(id)}/messages`, input) }
+  /**
+   * Preferred streaming send. Delivers each SSE frame to `onEvent` and falls
+   * back to the synchronous `message()` call when the server answers with JSON
+   * or 404/405 (`stream_unavailable`), so older coordinators keep working.
+   */
+  async streamMessage(id: string, input: ConversationMessageInput, onEvent: (frame: { event: string; data: unknown }) => void, options: { signal?: AbortSignal } = {}): Promise<ConversationMessageResponse | null> {
+    try {
+      await this.client.stream(`/conversations/${idPart(id)}/messages/stream`, input, onEvent, options)
+      return null
+    } catch (error) {
+      // A 404/405 or non-SSE JSON response means this coordinator does not speak
+      // SSE on this path: fall back transparently to the synchronous endpoint so
+      // older deployments and stubs keep working unchanged.
+      if (error instanceof ApiError && (error.code === 'stream_unavailable' || error.status === 404 || error.status === 405)) {
+        return this.message(id, input)
+      }
+      throw error
+    }
+  }
   approve(id: string, runId: string, input: ApproveDispatchRunInput) {
-    return this.client.post<ApproveDispatchRunResponse>(`/conversations/${idPart(id)}/runs/${idPart(runId)}/approve`, input)
+    // `ephemeral_grant` is only attached when explicitly true so legacy request
+    // bodies stay byte-identical and backward compatible.
+    const payload: ApproveDispatchRunInput = input.ephemeral_grant === true ? input : {
+      expected_revision: input.expected_revision,
+      approve_execution: input.approve_execution,
+      provision_missing_authorizations: input.provision_missing_authorizations,
+      stage_overrides: input.stage_overrides,
+    }
+    return this.client.post<ApproveDispatchRunResponse>(`/conversations/${idPart(id)}/runs/${idPart(runId)}/approve`, payload)
   }
   discard(id: string, runId: string, expectedRevision: number) {
     return this.client.post<DiscardDispatchRunResponse>(`/conversations/${idPart(id)}/runs/${idPart(runId)}/discard`, { expected_revision: expectedRevision })
@@ -176,6 +272,12 @@ export class ConversationClient {
   cancel(id: string, runId: string) {
     return this.client.post<CancelDispatchRunResponse>(`/conversations/${idPart(id)}/runs/${idPart(runId)}/cancel`, {})
   }
+  /** Read the non-secret Concierge model brain configuration. */
+  getLlmConfig(signal?: AbortSignal) { return this.client.get<ConciergeLlmConfig>('/concierge/llm', signal) }
+  /** Save provider/base_url/model and optionally rotate or clear the stored API key. */
+  updateLlmConfig(input: ConciergeLlmUpdateInput) { return this.client.put<ConciergeLlmConfig>('/concierge/llm', input) }
+  /** Test connectivity; optional fields override saved configuration without persisting. */
+  testLlmConfig(input: ConciergeLlmTestInput = {}) { return this.client.post<ConciergeLlmTestResult>('/concierge/llm/test', input) }
 }
 
 function unknownText(value: unknown, fallback = ''): string { return typeof value === 'string' ? value : fallback }
@@ -199,6 +301,14 @@ function gapFrom(value: unknown, stage: Record<string, unknown>): AuthorizationG
     matched_grant_id: optionalString(source.matched_grant_id) ?? optionalString(stage.grant_id),
     matched_binding_id: optionalString(source.matched_binding_id) ?? optionalString(stage.project_binding_id),
   }
+}
+function appliedSkillsFrom(value: unknown): AppliedSkillRef[] {
+  if (!Array.isArray(value)) return []
+  return value.flatMap(item => {
+    const source = record(item)
+    if (typeof source.slug !== 'string' || !source.slug) return []
+    return [{ id: unknownText(source.id), slug: source.slug, name: unknownText(source.name, source.slug) }]
+  })
 }
 function planStageFrom(value: unknown): DispatchPlanStage {
   const stage = record(value)
@@ -236,6 +346,7 @@ export function dispatchRunFrom(value: unknown, conversationId?: string): Dispat
       output_artifact_id: optionalString(stage.output_artifact_id), output_artifact: stage.output_artifact ? stage.output_artifact as ArtifactRef : null,
       ticket: stage.ticket ? stage.ticket as DispatchStage['ticket'] : null, status: unknownText(stage.status, unknownText(run.status, 'proposed')) as DispatchStageStatus,
       budget_policy: stage.budget_policy !== undefined ? stage.budget_policy as BudgetPolicy | null : proposed?.budget_policy ?? null,
+      applied_skills: appliedSkillsFrom(stage.applied_skills),
       created_at: optionalString(stage.created_at) ?? undefined, updated_at: optionalString(stage.updated_at) ?? undefined,
     }
   })
@@ -245,7 +356,10 @@ export function dispatchRunFrom(value: unknown, conversationId?: string): Dispat
     status: unknownText(run.status, 'proposed') as DispatchRunStatus, planner_mode: unknownText(run.planner_mode, unknownText(rawPlan.planner_mode, 'capability_heuristic')) as Exclude<PlannerMode, 'auto'>,
     plan: { schema: unknownText(rawPlan.schema, DISPATCH_PLAN_SCHEMA), objective: unknownText(rawPlan.objective, unknownText(run.objective)), planner_mode: unknownText(rawPlan.planner_mode, unknownText(run.planner_mode, 'capability_heuristic')) as PlannerMode, stages: planStages },
     plan_digest: optionalString(run.plan_digest) ?? undefined, revision: typeof run.revision === 'number' ? run.revision : 1,
-    cancel_requested_at: optionalString(run.cancel_requested_at), created_at: optionalString(run.created_at) ?? undefined, updated_at: optionalString(run.updated_at) ?? undefined, stages,
+    cancel_requested_at: optionalString(run.cancel_requested_at),
+    synthesis_state: optionalString(run.synthesis_state) ?? 'none',
+    synthesis_turn_id: optionalString(run.synthesis_turn_id),
+    created_at: optionalString(run.created_at) ?? undefined, updated_at: optionalString(run.updated_at) ?? undefined, stages,
   }
 }
 
@@ -263,7 +377,8 @@ export function conversationDetailFrom(value: unknown): ConversationDetail {
       metadata: turn.metadata && typeof turn.metadata === 'object' ? turn.metadata as Record<string, unknown> : null, created_at: unknownText(turn.created_at) }
   })
   const dispatch_runs = listOf<unknown>(source, ['dispatch_runs', 'runs']).map(run => dispatchRunFrom(run, conversation.id))
-  return { conversation, turns, dispatch_runs, runs: dispatch_runs }
+  const memory_suggestions = memorySuggestionsFrom(source)
+  return { conversation, turns, dispatch_runs, runs: dispatch_runs, memory_suggestions }
 }
 
 export const conversationsFrom = (value: unknown): Conversation[] => listOf<Conversation>(value, ['conversations'])

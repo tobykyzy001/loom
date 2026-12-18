@@ -7,6 +7,7 @@ import PlanDraftEditor, { type PlanResourceOption } from './components/PlanDraft
 import ProjectDialog from './components/ProjectDialog.vue'
 import ProjectBindingDialog from './components/ProjectBindingDialog.vue'
 import ConnectionDialog from './components/ConnectionDialog.vue'
+import LlmSettingsDialog from './components/LlmSettingsDialog.vue'
 import ConfirmDialog, { type Confirmation } from './components/ConfirmDialog.vue'
 import SourceWorkPanel, { eligibleSourceGrant } from './components/SourceWorkPanel.vue'
 import EmptyState from './components/EmptyState.vue'
@@ -16,6 +17,7 @@ import ConversationThread from './components/ConversationThread.vue'
 import ContextInspector from './components/ContextInspector.vue'
 import ActivityView from './views/ActivityView.vue'
 import DevicesView from './views/DevicesView.vue'
+import WorkspaceAdoptDialog, { type AdoptTarget } from './components/WorkspaceAdoptDialog.vue'
 import ProjectsView from './views/ProjectsView.vue'
 import { memoryCandidates, memoryText, type MemoryCandidate, type ReviewDecision } from './lib/memoryCandidate'
 import { IMAGE_HARDWARE_EXAMPLE, imageGrantCandidates, placementResult, type ImageEvaluationState } from './lib/imageAvailability'
@@ -27,20 +29,40 @@ import InstallPlansView from './views/InstallPlansView.vue'
 import SkillsView from './views/SkillsView.vue'
 import AccessView from './views/AccessView.vue'
 import HelpView from './views/HelpView.vue'
-import { useWorkspace, refresh, reconnect, navigate, readPreferences, startNewTicket, selectTicket, createTicket, createProject, updatePreferences, cancelTicket, retryTicket, extendBudget, decideApproval, loadArtifact, downloadArtifact, createEnrollmentCode, createGrant, createProjectBinding, revokeGrant, revokeNode, startPolling, stopPolling, saveMemory, deleteMemory, loadResources, loadSkillEvidence, startSkillReplay, reviewSkill, loadInstallPlans, createInstallPlan, approveInstallTarget, rollbackInstallTarget, observeInstallTarget, loadModelInventory, createSourceWorkTransport, createTicketFromSource, sourceOperationError, evaluatePlacement, probeProject, createPlanDraft, editPlanDraft, discardPlanDraft, confirmPlanDraft, conversationState, selectedConversationRun, refreshConversations, selectConversation, selectConversationRun, createConversation, sendConversationMessage, approveConversationRun, discardConversationRun, cancelConversationRun, startConversationPolling, stopConversationPolling } from './state/workspace'
-import type { DispatchStageOverrides, PlannerMode } from './api/conversations'
+import { useWorkspace, refresh, reconnect, navigate, readPreferences, startNewTicket, selectTicket, createTicket, createProject, updatePreferences, cancelTicket, retryTicket, extendBudget, decideApproval, loadArtifact, downloadArtifact, createEnrollmentCode, createGrant, createProjectBinding, adoptWorkspace, revokeGrant, revokeNode, startPolling, stopPolling, saveMemory, toggleMemoryEnabled, deleteMemory, acceptMemorySuggestion, dismissMemorySuggestion, loadResources, loadAgentSkills, saveAgentSkill, toggleAgentSkillEnabled, deleteAgentSkill, requestSkillInConversation, loadSkillEvidence, startSkillReplay, reviewSkill, loadInstallPlans, createInstallPlan, approveInstallTarget, rollbackInstallTarget, observeInstallTarget, loadModelInventory, loadSshDeploymentBinaries, loadSshDeployments, selectSshDeploymentBatch, refreshSshDeployment, preflightSshDeploymentBatch, confirmSshDeploymentBatch, retrySshDeploymentTargetAction, createSourceWorkTransport, createTicketFromSource, sourceOperationError, evaluatePlacement, probeProject, createPlanDraft, editPlanDraft, discardPlanDraft, confirmPlanDraft, conversationState, selectedConversationRun, refreshConversations, selectConversation, selectConversationRun, startNewConversationDraft, sendConversationMessage, retryPendingMessage, resendUnconfiguredDraft, renameConversation, setConversationArchived, approveConversationRun, discardConversationRun, cancelConversationRun, startConversationPolling, stopConversationPolling, llmState, llmModelLabel, loadLlmConfig, saveLlmConfig, testLlmConfig } from './state/workspace'
+import type { ConciergeLlmTestInput, ConciergeLlmUpdateInput, DispatchStageOverrides, PlannerMode } from './api/conversations'
+import type { AdoptWorkspaceInput, CreateAgentSkillInput } from './api/types'
+import type { MemorySuggestion, MemorySuggestionAcceptInput } from './api/types'
 import { localRead, localWrite } from './lib/storage'
 import { nodeOnline, shortId } from './lib/format'
 import { nodeRevocationConfirmation } from './lib/nodeRevocation'
 import type { LoomNode } from './api/types'
 import { grantOperationsSummary } from './lib/permissions'
 import { canRetryTicket } from './lib/retryControl'
-import type { Grant, GrantOperation, NewTicket, Page, Project, ProjectBindingInput, ProjectMode, SkillCandidate, InstallOutcome, InstallPlan, InstallTarget, SourceWorkDraft, Ticket } from './api/types'
+import type { Grant, GrantOperation, NewTicket, Page, Project, ProjectBindingInput, ProjectMode, SkillCandidate, InstallOutcome, InstallPlan, InstallTarget, SourceWorkDraft, Ticket, SshAcpAgentKey } from './api/types'
 
 const { state, ticket, projects, tickets, nodes, bootstrap, expanded } = useWorkspace()
 const showProjects = ref(false)
 const showConnection = ref(false)
+const showLlmSettings = ref(false)
+const llmConfigured = computed(() => llmState.config?.configured === true)
+const llmStatusLabel = computed(() => llmConfigured.value ? `大脑：${llmModelLabel()}` : '配置模型大脑')
+async function onSaveLlm(input: ConciergeLlmUpdateInput) {
+  if (await saveLlmConfig(input)) {
+    showLlmSettings.value = false
+    void refresh()
+  }
+}
+function onTestLlm(input: ConciergeLlmTestInput) { void testLlmConfig(input) }
+function closeLlmSettings() {
+  showLlmSettings.value = false
+  llmState.testResult = null
+}
 const bindingProject = ref<Project | null>(null)
+const adoptTarget = ref<AdoptTarget | null>(null)
+const adoptNotice = ref('')
+const adoptError = computed(() => state.errors['workspace-adopt'] || '')
+function setAdoptError(message: string) { state.errors['workspace-adopt'] = message }
 const sourcePanelOpen = ref(false)
 const planningOpen = ref(false)
 const sourceTransport = createSourceWorkTransport('browser-source', 'browser-thread')
@@ -172,8 +194,8 @@ function changePage(page: Page) {
   if (page === 'devices') void loadModelInventory()
   if (['devices', 'access', 'memories'].includes(page)) void loadResources()
   if (page === 'projects') { void refresh(); void readPreferences() }
-  if (page === 'skills') void loadSkillEvidence()
-  if (page === 'plans') void loadInstallPlans()
+  if (page === 'skills') { void loadSkillEvidence(); void loadAgentSkills() }
+  if (page === 'plans') { void loadInstallPlans(); void loadSshDeploymentBinaries(); void loadSshDeployments() }
 }
 function toggleMore() {
   showMore.value = !showMore.value
@@ -197,11 +219,27 @@ function setConversationMode(mode: 'conversation' | 'precise') {
 }
 function onSelectRun(runId: string) { selectConversationRun(runId); openInspector('dag') }
 function onTicketOpen(id: string) { openInspector('detail'); selectTask(id) }
-function newConversation() { void createConversation({ title: '新会话' }) }
+function newConversation() {
+  if (!conversationState.draftNewConversation) startNewConversationDraft()
+  if (state.page === 'conversation' && conversationMode.value !== 'conversation') {
+    conversationMode.value = 'conversation'
+    localWrite('loom.conversation-mode', 'conversation')
+  }
+  void nextTick(() => (document.getElementById('conversation-message') as HTMLTextAreaElement | null)?.focus())
+}
 function sendMessage(payload: { content: string; project_id?: string; planner_mode: PlannerMode }) { void sendConversationMessage(payload) }
-function approveRun(payload: { runId: string; expectedRevision: number; provision: boolean; stageOverrides: DispatchStageOverrides }) {
+function retryPending() { void retryPendingMessage() }
+function resendSetupDraft() { void resendUnconfiguredDraft() }
+function dismissPending() { conversationState.pendingTurn = null }
+function onRenameConversation(payload: { id: string; title: string }) { void renameConversation(payload.id, payload.title) }
+function onArchiveConversation(payload: { id: string; archived: boolean }) { void setConversationArchived(payload.id, payload.archived) }
+function restoreConversation() {
   const id = conversationState.selectedConversationId
-  if (id) void approveConversationRun(id, payload.runId, payload.expectedRevision, payload.provision, payload.stageOverrides)
+  if (id) void setConversationArchived(id, false)
+}
+function approveRun(payload: { runId: string; expectedRevision: number; provision: boolean; ephemeralGrant?: boolean; stageOverrides: DispatchStageOverrides }) {
+  const id = conversationState.selectedConversationId
+  if (id) void approveConversationRun(id, payload.runId, payload.expectedRevision, payload.provision, payload.stageOverrides, payload.ephemeralGrant === true)
 }
 function discardRun(payload: { runId: string; expectedRevision: number }) {
   const id = conversationState.selectedConversationId
@@ -213,11 +251,31 @@ function cancelRun(payload: { runId: string; expectedRevision: number }) {
 }
 async function reloadWorkspace() {
   await refresh()
-  if (state.credentialState === 'valid') await refreshConversations()
+  if (state.credentialState === 'valid') {
+    void loadLlmConfig()
+    await refreshConversations()
+  }
 }
 function skillReplay(candidate: SkillCandidate, sourceTicketId: string) {
   ask({ title: '确认这次有限回放？', effect: '仅读取相同原始样本，不修改文件，创建一个新的普通 read_summary Ticket。不是运行任意代码，不创建 Grant，也不会由浏览器启动 Worker。', changes: [`原始任务：${sourceTicketId}`, '生成独立 Ticket 与（节点报告后）可能的 Artifact', '提交后回到此候选；需显式刷新以观察真实报告'], confirmLabel: '确认发起普通只读回放' }, () => startSkillReplay(candidate, sourceTicketId))
 }
+function saveAgentSkillInput(value: { id?: string } & CreateAgentSkillInput) {
+  void saveAgentSkill(value)
+}
+function toggleSkillEnabled(payload: { id: string; enabled: boolean }) {
+  void toggleAgentSkillEnabled(payload.id, payload.enabled)
+}
+function removeAgentSkill(id: string) {
+  const skill = state.agentSkills.find(item => item.id === id)
+  ask({ title: '删除这个 Skill？', effect: '只删除技能库中的流程说明，不改变 Grant、ProjectBinding、审批或历史任务与审计。', changes: [`Skill：${skill?.name ?? id}（/${skill?.slug ?? '未知'}）`], danger: true, confirmLabel: '删除这个 Skill' }, () => deleteAgentSkill(id))
+}
+function useSkillInConversation(slug: string) {
+  requestSkillInConversation(slug)
+  conversationMode.value = 'conversation'
+  localWrite('loom.conversation-mode', 'conversation')
+  navigate('conversation')
+}
+function consumeSkillPin() { state.pendingSkillPin = null }
 function skillReview(candidate: SkillCandidate, decision: 'accept' | 'reject' | 'undo') {
   const replay = state.skillData?.skill_replays.find(item => item.candidate_id === candidate.id)
   ask({
@@ -240,6 +298,31 @@ function rollbackTarget(plan: InstallPlan, target: InstallTarget) {
 function observeTarget(plan: InstallPlan, target: InstallTarget, operation: 'apply' | 'rollback', outcome: InstallOutcome) {
   ask({ title: '提交这条受控 fixture 观察？', effect: '这是一次由用户提供的 fixture 报告，仅服务端在合成模式开启时保存。不是主机遥测、真实安装结果或独立外部验证。', changes: [`目标：${target.host_key} / ${target.id}`, `操作：${operation}；报告：${outcome}`, outcome === 'connection_lost' ? '将保留 Unknown：需具名对账，不能自动再次执行或用另一结果重分类。' : '仅改变服务端此条合成计划的记录；不会安装或激活任何对象。'], danger: outcome !== 'healthy', confirmLabel: '确认记录合成观察' }, () => observeInstallTarget(plan, target, { target_id: target.id, operation, outcome }))
 }
+function sshPanelBusy(action: () => void) { action() }
+function sshPreflight(input: { hosts_text: string; coordinator_url: string; offline_exit_after_days: number; workspace_scan_roots: string[]; enabled_acp_agents: SshAcpAgentKey[] }) {
+  void preflightSshDeploymentBatch(input)
+}
+function sshConfirm(batchId: string, selectedTargetIds: string[] | undefined) {
+  const batch = state.sshDeploymentBatches.find(item => item.id === batchId)
+  const digest = batch?.plan_digest
+  if (!batch || !digest) return
+  const count = selectedTargetIds ? selectedTargetIds.length : (batch.targets ?? []).filter(target => target.status === 'preflight_ok').length
+  ask({ title: '确认阶段 B：批量 SSH 下发 loom-node？', effect: '将对所选通过预检的主机分别签发一次性配对码，通过 SSH 标准输入流式下发并校验 loom-node 二进制 SHA-256，随后写入 0o600 node-config.json 并拉起服务。不会自动纳管工作区或创建任何 Grant。', changes: [`批次：${batch.id}`, `计划摘要：${digest}`, `将下发：${count} 台通过预检的主机`, '每台主机独立签发 10 分钟一次性配对码；配对码明文不落盘'], danger: false, confirmLabel: `确认批量下发（${count} 台）` }, () => confirmSshDeploymentBatch(batchId, { reviewed_plan_digest: digest, selected_target_ids: selectedTargetIds }))
+}
+function sshRetry(batchId: string, targetId: string, reconcileUnknownConfirmed: boolean) {
+  const batch = state.sshDeploymentBatches.find(item => item.id === batchId)
+  const digest = batch?.plan_digest
+  const target = batch?.targets.find(item => item.target_id === targetId)
+  if (!batch || !digest || !target) return
+  if (target.status === 'unknown') {
+    ask({ title: '确认对账后重试此未知主机？', effect: '该目标状态为 unknown（远端可能已写入或已拉起进程）。确认前请先核查远端状态；重试会重新签发一次性配对码并再次下发，不会影响同批其他主机。', changes: [`主机：${target.canonical_host}`, `目标：${targetId}`, '对账重试：reconcile_unknown_confirmed=true'], danger: true, confirmLabel: '确认对账并重试' }, () => retrySshDeploymentTargetAction(batchId, targetId, { reviewed_plan_digest: digest, reconcile_unknown_confirmed: true }))
+    return
+  }
+  ask({ title: target.status === 'preflight_failed' ? '重新对此主机执行只读预检？' : '单独重试此主机？', effect: target.status === 'preflight_failed' ? '仅重新对此单台主机执行阶段 A 只读 SSH 预检，不写远端文件、不签发配对码。' : '仅为这一台失败主机重新签发一次性配对码并重跑下发，不影响同批任何其他主机。', changes: [`主机：${target.canonical_host}`, `目标：${targetId}`, `当前状态：${target.status}`], confirmLabel: target.status === 'preflight_failed' ? '确认重新预检' : '确认重试此主机' }, () => retrySshDeploymentTargetAction(batchId, targetId, { reviewed_plan_digest: digest }))
+}
+function sshPoll(batchId: string) { void refreshSshDeployment(batchId) }
+function sshSelectBatch(batchId: string | null) { void selectSshDeploymentBatch(batchId) }
+function openDevices() { navigate('devices') }
 function openSourceWork() {
   sourceFeedback.value = ''
   sourceTrigger.value = document.activeElement instanceof HTMLElement ? document.activeElement : null
@@ -380,6 +463,31 @@ function bindProject(value: ProjectBindingInput) {
     return succeeded
   }))
 }
+function openWorkspaceAdopt(target: AdoptTarget) {
+  adoptTarget.value = target
+  adoptNotice.value = ''
+  state.errors['workspace-adopt'] = ''
+}
+function suggestNameFromWorkspace(name: string): string {
+  return name.trim() || 'workspace'
+}
+async function submitWorkspaceAdopt(value: AdoptWorkspaceInput) {
+  const target = adoptTarget.value
+  if (!target) return
+  // Freeze the exact reviewed identity and path; never re-derive on success.
+  const reviewed = JSON.stringify([value.node_id, value.installation_id, value.workspace_id, value.expected_canonical_path])
+  setAdoptError('')
+  const result = await adoptWorkspace({ ...value, name: suggestNameFromWorkspace(value.name) })
+  if (!result) {
+    setAdoptError(state.errors['workspace-adopt'] || '纳管请求未被服务端确认；当前绑定与授权保持原样。')
+    return
+  }
+  if (target !== adoptTarget.value) return
+  if (JSON.stringify([value.node_id, value.installation_id, value.workspace_id, value.expected_canonical_path]) !== reviewed) return
+  const project = projects.value.find(entry => entry.id === result.project.id)
+  adoptTarget.value = null
+  adoptNotice.value = `已登记项目「${project?.name ?? result.project.name}」，绑定 ${result.authority_summary.bindings_created} 个 Worker，创建 ${result.authority_summary.grants_created} 条 Grant。下一步可在权限页查看或撤销授权。`
+}
 function revokeGrantWithConfirmation(grant: Grant) {
   ask({ title: '撤销这个项目授权？', effect: '拒绝此 Grant 下的新工作并围栏旧执行资格。已有审计、报告和待对账效果不会删除。', changes: [`项目：${projects.value.find(p => p.id === grant.project_id)?.name ?? grant.project_id}`, `操作：${grantOperationsSummary(grant.operations)}`], danger: true, confirmLabel: '确认撤销授权' }, () => revokeGrant(grant.id))
 }
@@ -417,6 +525,17 @@ function editCandidate(candidate: MemoryCandidate, content: string) {
 function removeMemory(id: string) {
   ask({ title: '删除这条记忆？', effect: '只删除明确保存的偏好，不改变任务、审计或任何 Grant。', changes: ['该明细偏好不再存在于工作空间中。'], danger: true, confirmLabel: '删除这条记忆' }, () => deleteMemory(id))
 }
+function toggleMemory(payload: { id: string; enabled: boolean }) {
+  void toggleMemoryEnabled(payload.id, payload.enabled)
+}
+function acceptSuggestion(payload: { suggestion: MemorySuggestion; input: MemorySuggestionAcceptInput }) {
+  const conversationId = payload.suggestion.conversation_id || conversationState.selectedConversationId
+  void acceptMemorySuggestion(payload.suggestion.id, payload.input, conversationId)
+}
+function dismissSuggestion(suggestion: MemorySuggestion) {
+  const conversationId = suggestion.conversation_id || conversationState.selectedConversationId
+  void dismissMemorySuggestion(suggestion.id, conversationId)
+}
 async function enroll() {
   const result = await createEnrollmentCode()
   if (result) devicesView.value?.setEnrollment(result)
@@ -434,7 +553,7 @@ async function onConnectionSaved(token: string) {
 function onVisibility() { if (document.visibilityState === 'visible') void reloadWorkspace() }
 onMounted(() => {
   void reloadWorkspace()
-  if (state.page === 'skills') void loadSkillEvidence()
+  if (state.page === 'skills') { void loadSkillEvidence(); void loadAgentSkills() }
   if (state.page === 'devices') void loadModelInventory()
   if (state.page === 'plans') void loadInstallPlans()
   startPolling()
@@ -467,8 +586,9 @@ onBeforeUnmount(() => { stopPolling(); stopConversationPolling(); document.remov
                 <ConversationList
                   v-if="state.page === 'conversation' && !exactConversationMode && !sidebarCollapsed"
                   :conversations="conversationState.conversations" :selected-id="conversationState.selectedConversationId"
-                  :busy="conversationReadBusy || !!state.busy['conversation-write']" :error="state.errors['conversation-list']"
+                  :busy="conversationReadBusy || !!state.busy['conversation-write']" :error="state.errors['conversation-list'] || state.errors['conversation-write']"
                   @select="id => void selectConversation(id)" @create="newConversation"
+                  @rename="onRenameConversation" @archive="onArchiveConversation"
                 />
               </template>
               <button v-else class="nav-item" :class="{ active: state.page === item.page }" :aria-current="state.page === item.page ? 'page' : undefined" @click="changePage(item.page)"><AppIcon :name="item.icon" :size="20" /><span class="nav-item-label">{{ item.label }}</span></button>
@@ -509,6 +629,9 @@ onBeforeUnmount(() => { stopPolling(); stopConversationPolling(); document.remov
         </div>
       </div>
       <div class="workspace-status-cluster">
+        <button type="button" class="brain-pill header-brain-pill" :class="{ 'is-configured': llmConfigured, 'is-unconfigured': !llmConfigured }" data-testid="header-brain-pill" :aria-label="llmConfigured ? `模型大脑：${llmModelLabel()}，点击设置` : '配置模型大脑'" @click="showLlmSettings = true">
+          <AppIcon :name="llmConfigured ? 'sparkle' : 'warning'" :size="13" /><span>{{ llmStatusLabel }}</span>
+        </button>
         <span class="connection-pill" :class="{ offline: nodeStatus !== '节点在线' }"><span class="status-dot" :class="nodeStatus === '节点在线' ? 'active' : 'neutral'" />{{ nodeStatus }}</span>
         <button class="icon-button workspace-refresh-button" :disabled="!!state.busy.workspace || state.credentialState === 'required'" @click="void reloadWorkspace()" aria-label="重新读取工作空间"><AppIcon name="refresh" :size="16" /></button>
         <button v-if="state.page === 'conversation'" type="button" class="button secondary inspector-toggle" :class="{ 'is-active': inspectorOpen }" :aria-pressed="inspectorOpen" :aria-expanded="inspectorOpen" aria-controls="context-inspector" data-testid="toggle-inspector" @click="toggleInspector"><AppIcon name="panel" :size="15" /><span>检视器</span><span v-if="inspectorBadge" class="inspector-badge" aria-label="活跃阶段数">{{ inspectorBadge }}</span></button>
@@ -528,11 +651,18 @@ onBeforeUnmount(() => { stopPolling(); stopConversationPolling(); document.remov
           <div v-if="!ticketOpen && !exactConversationMode" class="conversation-workbench" data-testid="conversation-workbench" :data-has-run="!!selectedConversationRun">
             <ConversationThread
               :detail="conversationState.detail" :projects="projects" :nodes="nodes"
-              :busy="!!state.busy['conversation-write']" :read-busy="conversationReadBusy" :error="state.errors['conversation-write']"
-              :approvals="conversationState.approvals"
+              :draft-mode="conversationState.draftNewConversation" :busy="!!state.busy['conversation-write']" :read-busy="conversationReadBusy" :error="state.errors['conversation-write']"
+              :approvals="conversationState.approvals" :llm-config="llmState.config"
+              :agent-skills="state.agentSkills" :pending-skill-pin="state.pendingSkillPin"
+              :pending-turn="conversationState.pendingTurn" :streaming-turn="conversationState.streamingTurn" :last-unconfigured-draft="conversationState.lastUnconfiguredDraft"
               @message="sendMessage" @approve="approveRun" @discard="discardRun" @cancel="cancelRun"
               @select-run="onSelectRun" @open-ticket="onTicketOpen" @manual-mode="setConversationMode('precise')"
-              @new-conversation="newConversation"
+              @new-conversation="newConversation" @open-llm-settings="showLlmSettings = true"
+              @accept-suggestion="acceptSuggestion" @dismiss-suggestion="dismissSuggestion"
+              @consume-skill-pin="consumeSkillPin"
+              @retry-pending="retryPending" @dismiss-pending="dismissPending" @send-draft="sendMessage"
+              @restore-conversation="restoreConversation"
+              @resend-setup-draft="resendSetupDraft"
             />
           </div>
           <template v-else-if="!ticketOpen">
@@ -569,15 +699,15 @@ onBeforeUnmount(() => { stopPolling(); stopConversationPolling(); document.remov
           @save="(value, sender) => { const id = state.selectedTicketId ?? undefined; void updatePreferences(value, sender, id) }"
         />
       </template>
-      <InstallPlansView v-else-if="state.page === 'plans'" :plans="state.installPlans" :policy="state.installPlanPolicy" :loading="state.busy.plans" :busy="state.busy['plan-write']" :error="state.errors['plan-write']" :read-error="state.errors.plans" @create="createPlan" @approve="approveTarget" @rollback="rollbackTarget" @observe="observeTarget" @refresh="void loadInstallPlans()" />
+      <InstallPlansView v-else-if="state.page === 'plans'" :plans="state.installPlans" :policy="state.installPlanPolicy" :loading="state.busy.plans" :busy="state.busy['plan-write']" :error="state.errors['plan-write']" :read-error="state.errors.plans" :ssh-batches="state.sshDeploymentBatches" :ssh-policy="state.sshDeploymentPolicy" :ssh-binaries="state.sshDeploymentBinaries" :ssh-selected-batch-id="state.sshDeploymentSelectedBatchId" :ssh-loading="state.busy['ssh-deploy-read']" :ssh-busy="state.busy['ssh-deploy-write']" :ssh-error="state.errors['ssh-deploy-write']" :ssh-read-error="state.errors['ssh-deploy-read']" @create="createPlan" @approve="approveTarget" @rollback="rollbackTarget" @observe="observeTarget" @refresh="void loadInstallPlans()" @ssh-refresh="() => { void loadSshDeploymentBinaries(); void loadSshDeployments() }" @ssh-preflight="sshPreflight" @ssh-confirm="sshConfirm" @ssh-retry="sshRetry" @ssh-poll="sshPoll" @ssh-select-batch="sshSelectBatch" @open-devices="openDevices" />
       <ActivityView v-else-if="state.page === 'activity'" :tickets="tickets" :projects="projects" :audit="state.audit" @select="onTicketOpen" />
       <template v-else-if="state.page === 'devices'">
-        <DevicesView ref="devicesView" :nodes="nodes" :projects="projects" :grants="state.grants" :evaluations="imageEvaluations" :busy="state.busy.enrollment" :revoke-busy="!!state.busy['node-write'] || !!state.busy.resources" :revoke-error="state.errors['node-write']" :loading="state.busy.resources" :inventory="state.modelInventory" :inventory-loading="state.busy.models" :inventory-error="state.errors.models" @enroll="void enroll()" @revoke="revokeNodeWithConfirmation" @refresh-inventory="void loadModelInventory()" @assess-image="args => void assessImageAvailability(args.node, args.grant)" />
+        <DevicesView ref="devicesView" :nodes="nodes" :projects="projects" :grants="state.grants" :evaluations="imageEvaluations" :busy="state.busy.enrollment" :revoke-busy="!!state.busy['node-write'] || !!state.busy.resources" :revoke-error="state.errors['node-write']" :loading="state.busy.resources" :inventory="state.modelInventory" :inventory-loading="state.busy.models" :inventory-error="state.errors.models" @enroll="void enroll()" @revoke="revokeNodeWithConfirmation" @refresh-inventory="void loadModelInventory()" @assess-image="args => void assessImageAvailability(args.node, args.grant)" @adopt-workspace="openWorkspaceAdopt" />
         <p v-if="state.errors.enrollment" class="form-error" role="alert">{{ state.errors.enrollment }}</p>
       </template>
-      <ProjectsView v-else-if="state.page === 'projects'" :projects="projects" :nodes="nodes" :expanded="expanded" :preferences-busy="state.busy['preferences:global']" :binding-busy="state.busy['binding-write']" :notice="bindingNotice" :probe-busy="state.busy" :probe-errors="state.errors" @add="showProjects = true" @bind="bindingProject = $event; state.errors.confirm = ''" @probe="project => void probeProject(project.id)" @create-grant="bindingNotice = ''; changePage('access')" @preference="value => void updatePreferences(value, '')" />
-      <SkillsView v-else-if="state.page === 'skills'" :data="state.skillData" :tickets="tickets" :projects="projects" :loading="state.busy.skills" :busy="state.busy['skill-write']" :error="!state.busy.skills ? state.errors.skills : ''" :load-error="state.errors.skills" @refresh="void loadSkillEvidence()" @replay="skillReplay" @review="skillReview" @ticket="selectTask" />
-      <MemoriesView v-else-if="state.page === 'memories'" :memories="state.memories" :candidates="memoryCandidateData" :projects="projects" :busy="state.busy['memory-write']" :error="state.errors['memory-write'] || (!state.busy.resources ? state.errors.resources : '')" @save="value => void saveMemory(value)" @delete="removeMemory" @review="reviewCandidate" @edit="editCandidate" @source="selectTask" />
+      <ProjectsView v-else-if="state.page === 'projects'" :projects="projects" :nodes="nodes" :expanded="expanded" :preferences-busy="state.busy['preferences:global']" :binding-busy="state.busy['binding-write']" :notice="adoptNotice || bindingNotice" :probe-busy="state.busy" :probe-errors="state.errors" @add="showProjects = true" @bind="bindingProject = $event; state.errors.confirm = ''" @probe="project => void probeProject(project.id)" @create-grant="adoptNotice = ''; bindingNotice = ''; changePage('access')" @preference="value => void updatePreferences(value, '')" @adopt-workspace="openWorkspaceAdopt" />
+      <SkillsView v-else-if="state.page === 'skills'" :data="state.skillData" :tickets="tickets" :projects="projects" :agent-skills="state.agentSkills" :loading="state.busy.skills" :busy="state.busy['skill-write'] || !!state.busy['agent-skill-write']" :error="!state.busy.skills ? (state.errors.skills || state.errors['agent-skill-write']) : ''" :load-error="state.errors.skills" @refresh="void loadSkillEvidence()" @replay="skillReplay" @review="skillReview" @ticket="selectTask" @save-skill="saveAgentSkillInput" @toggle-skill="toggleSkillEnabled" @delete-skill="removeAgentSkill" @use-skill="useSkillInConversation" />
+      <MemoriesView v-else-if="state.page === 'memories'" :memories="state.memories" :suggestions="state.memorySuggestions" :candidates="memoryCandidateData" :projects="projects" :busy="state.busy['memory-write']" :error="state.errors['memory-write'] || (!state.busy.resources ? state.errors.resources : '')" @save="value => void saveMemory(value)" @delete="removeMemory" @toggle="toggleMemory" @accept="acceptSuggestion" @dismiss="dismissSuggestion" @review="reviewCandidate" @edit="editCandidate" @source="selectTask" />
       <AccessView v-else-if="state.page === 'access'" :grants="state.grants" :projects="projects" :nodes="nodes" :busy="state.busy['grant-write']" :error="state.errors['grant-write'] || (!state.busy.resources ? state.errors.resources : '')" @create="grantCreate" @revoke="revokeGrantWithConfirmation" />
       <HelpView v-else @connect="showConnection = true" />
     </main>
@@ -587,8 +717,10 @@ onBeforeUnmount(() => { stopPolling(); stopConversationPolling(); document.remov
     <nav v-if="showMore" class="mobile-more" aria-label="更多工作空间"><button v-for="item in navItems.slice(4)" :key="item.page" :class="{ active: state.page === item.page }" :aria-current="state.page === item.page ? 'page' : undefined" @click="changePage(item.page)"><AppIcon :name="item.icon" :size="18" />{{ item.label }}</button><button :class="{ active: state.page === 'help' }" :aria-current="state.page === 'help' ? 'page' : undefined" @click="changePage('help')"><AppIcon name="help" :size="18" />帮助</button><button @click="showMore = false; showConnection = true"><AppIcon name="settings" :size="18" />连接设置</button></nav>
     <ProjectDialog v-if="showProjects" :busy="state.busy.project" :error="state.errors.project" @close="showProjects = false" @submit="saveProject" />
     <ConnectionDialog v-if="showConnection" :checking="state.credentialState === 'checking'" :error="state.errors.workspace" @saved="token => void onConnectionSaved(token)" @close="showConnection = false" />
+    <LlmSettingsDialog v-if="showLlmSettings" :config="llmState.config" :busy="!!state.busy['llm-write']" :testing="!!state.busy['llm-test']" :error="state.errors['llm-write'] || state.errors['llm-test']" :test-result="llmState.testResult" @save="onSaveLlm" @test="onTestLlm" @close="closeLlmSettings" />
     <ConfirmDialog :confirmation="confirmation" :busy="confirmationBusy" :error="confirmationError" @confirm="void confirm()" @cancel="cancelConfirm" />
     <ProjectBindingDialog v-if="bindingProject" :project="bindingProject" :nodes="nodes" :obscured="!!confirmation" :busy="state.busy['binding-write']" :error="confirmation ? '' : state.errors['binding-write']" @close="bindingProject = null" @submit="bindProject" />
+    <WorkspaceAdoptDialog v-if="adoptTarget" :target="adoptTarget" :obscured="!!confirmation" :busy="!!state.busy['workspace-adopt']" :error="confirmation ? '' : adoptError" @close="adoptTarget = null; state.errors['workspace-adopt'] = ''" @submit="submitWorkspaceAdopt" />
     <Teleport to="body"><div v-if="sourcePanelOpen" class="modal-backdrop">
       <section ref="sourceModal" class="modal source-work-modal" role="dialog" aria-modal="true" aria-labelledby="source-work-heading" tabindex="-1" @keydown="onSourceModalKeydown">
         <SourceWorkPanel :result="state.sourceTicketReceipt" :transport="sourceTransport" source-key="browser-source" thread-id="browser-thread" :projects="projects" :grants="state.grants" :nodes="nodes" :busy="sourceSubmitting || !!state.busy['source-write'] || !!state.busy['source-read']" :error="sourceError" @submit="reviewSourceWork" @open="ticket => void openSourceTicket(ticket)" @open-ticket="openSourceTicketId" @closed="closeSourceWork" />

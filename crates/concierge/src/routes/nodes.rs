@@ -5,6 +5,38 @@ use axum::Json;
 use rusqlite::{params, OptionalExtension};
 use serde_json::{json, Value};
 
+/// Projects registered from this exact installation's discovered workspaces,
+/// keyed as declared roots only while the node reports the directory as ok.
+fn discovered_adopted_roots(
+    store: &crate::store::Store,
+    node_id: &str,
+    installation_id: &str,
+    discovered: &Value,
+) -> ApiResult<Value> {
+    let Ok(workspaces) = serde_json::from_value::<Vec<crate::inventory::DiscoveredWorkspaceView>>(
+        discovered.clone(),
+    ) else {
+        return Ok(json!({}));
+    };
+    let projects = store.query(
+        "SELECT id,root,origin_node_id,origin_installation_id FROM projects WHERE origin_node_id=?1 AND COALESCE(origin_installation_id,'')=?2 ORDER BY id",
+        rusqlite::params![node_id, installation_id],
+    )?;
+    let mut roots = serde_json::Map::new();
+    for project in projects {
+        let Some(project_id) = project["id"].as_str() else { continue };
+        let Some(root) = project["root"].as_str() else { continue };
+        let ok = workspaces.iter().any(|workspace| {
+            workspace.status == loom_protocol::DiscoveredWorkspaceStatus::Ok
+                && workspace.canonical_path == root
+        });
+        if ok {
+            roots.insert(project_id.to_owned(), Value::String(root.to_owned()));
+        }
+    }
+    Ok(Value::Object(roots))
+}
+
 pub(crate) async fn nodes(AppState(state): AppState<Arc<State>>) -> ApiResult<Json<Value>> {
     let mut nodes = {
         let store = state.lock()?;
@@ -21,6 +53,14 @@ pub(crate) async fn nodes(AppState(state): AppState<Arc<State>>) -> ApiResult<Js
                 Some(n),
                 chrono::Utc::now(),
             )?;
+            let discovered = serde_json::to_value(&view.discovered_workspaces)
+                .map_err(|_| {
+                    ApiError::new(
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        "inventory_encoding",
+                        "Cannot encode node inventory",
+                    )
+                })?;
             n["inventory"] = serde_json::to_value(view).map_err(|_| {
                 ApiError::new(
                     StatusCode::INTERNAL_SERVER_ERROR,
@@ -29,6 +69,26 @@ pub(crate) async fn nodes(AppState(state): AppState<Arc<State>>) -> ApiResult<Js
                 )
             })?;
             n["inventory"]["project_roots"] = project_roots;
+            // Projects adopted from this installation's discovered workspaces:
+            // expose their reviewed canonical path through the same declared
+            // root projection, but only while the node still reports status ok.
+            let adopted_roots = discovered_adopted_roots(
+                &store,
+                &identity.node_id,
+                &identity.installation_id,
+                &discovered,
+            )?;
+            if let Value::Object(map) = adopted_roots {
+                if n["inventory"]["project_roots"].is_object() {
+                    if let Some(existing) = n["inventory"]["project_roots"].as_object_mut() {
+                        for (project, root) in map {
+                            existing.entry(project).or_insert(root);
+                        }
+                    }
+                } else {
+                    n["inventory"]["project_roots"] = Value::Object(map);
+                }
+            }
         }
         records
     };
@@ -47,7 +107,10 @@ pub(crate) async fn nodes(AppState(state): AppState<Arc<State>>) -> ApiResult<Js
             json!("stale_offline")
         };
         n["source"] = json!("host_heartbeat");
-        if declared_roots.is_object() {
+        if declared_roots.is_object() || n["inventory"]["discovered_workspaces"]
+            .as_array()
+            .is_some_and(|workspaces| !workspaces.is_empty())
+        {
             let canonical_roots: std::collections::BTreeMap<String, String> = declared_roots
                 .as_object()
                 .into_iter()
@@ -59,7 +122,7 @@ pub(crate) async fn nodes(AppState(state): AppState<Arc<State>>) -> ApiResult<Js
             // intentionally preserves its exact original declaration. Publish
             // both existing declarations and their independently inspected
             // canonical forms without discarding binding identity or creating a Grant.
-            let inspected_roots: serde_json::Map<String, Value> = canonical_roots
+            let mut inspected_roots: serde_json::Map<String, Value> = canonical_roots
                 .into_iter()
                 .map(|(project, root)| match std::fs::canonicalize(root) {
                     Ok(path) if path.is_dir() => {
@@ -68,6 +131,21 @@ pub(crate) async fn nodes(AppState(state): AppState<Arc<State>>) -> ApiResult<Js
                     _ => (project, Value::Null),
                 })
                 .collect();
+            if let Some(declared_roots) = n["inventory"]["project_roots"].as_object() {
+                for (project, root) in declared_roots {
+                    if inspected_roots.contains_key(project) {
+                        continue;
+                    }
+                    let Some(root) = root.as_str() else { continue };
+                    let entry = match std::fs::canonicalize(root) {
+                        Ok(path) if path.is_dir() => {
+                            Value::String(path.to_string_lossy().to_string())
+                        }
+                        _ => Value::Null,
+                    };
+                    inspected_roots.insert(project.clone(), entry);
+                }
+            }
             n["inventory"]["canonical_project_roots"] = Value::Object(inspected_roots);
         }
         if let Value::Array(ref mut workers) = n["workers"] {
@@ -1184,5 +1262,17 @@ pub(crate) async fn report(
         &json!({"report_id":report_id,"status":authority_status,"report_state":requested_state,"budget_reason":application.reason,"request_id":request_id}),
     )?;
     tx.commit()?;
+    let advanced = crate::dispatch::on_ticket_updated(&mut store, &ticket)?;
+    drop(store);
+    for run_id in advanced.pending_synthesis_runs {
+        let state_clone = state.clone();
+        tokio::spawn(async move {
+            let _ = crate::dispatch::synthesize_pending_run(state_clone, run_id).await;
+        });
+    }
+    if advanced.woke_downstream {
+        state.work_changed.notify_waiters();
+        state.work_changed.notify_one();
+    }
     Ok(Json(response))
 }

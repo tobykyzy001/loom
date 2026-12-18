@@ -147,8 +147,15 @@ pub(crate) async fn create_project_binding(
     let node_data = installations
         .pop()
         .ok_or_else(|| ApiError::denied("revoked_node", "Cannot bind an inactive installation"))?;
-    let declared = node_data["inventory"]["project_roots"][project].as_str();
-    if declared != Some(root) {
+    let node_installation = node_data["installation_id"].as_str().unwrap_or_default();
+    let declared = crate::inventory::node_declares_project_root(
+        node,
+        node_installation,
+        &node_data["inventory"],
+        project,
+        root,
+    );
+    if !declared {
         return Err(ApiError::denied(
             "binding_not_declared_by_host",
             "The node must first declare this exact ProjectId-to-root mapping; the client cannot replace it with another location",

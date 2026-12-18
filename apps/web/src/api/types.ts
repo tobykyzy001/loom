@@ -62,6 +62,9 @@ export interface ProjectInventory {
   credential_lookup_performed?: boolean
   credential_available?: string | null
   credential_location?: 'host_credential_store' | 'node_credential_broker' | 'none' | string | null
+  /** Present when the Project was adopted from a host-discovered workspace. */
+  location_kind?: 'local_working_tree' | 'host_discovered_workspace' | string
+  pending?: string
 }
 
 export interface Project {
@@ -71,6 +74,61 @@ export interface Project {
   root?: string
   created_at?: string
   inventory?: ProjectInventory
+  /** Host-scoped origin when adopted from a Node's discovered workspaces. */
+  origin_node_id?: string | null
+  origin_installation_id?: string | null
+  origin_workspace_id?: string | null
+  version?: number
+}
+
+export type DiscoveredWorkspaceSource = 'directory_scan' | 'dsh_workspace_registry' | 'explicit_project_root' | string
+export type DiscoveredWorkspaceStatus = 'ok' | 'missing_dir' | string
+
+/** Authenticated Owner projection of one host-discovered candidate workspace. */
+export interface DiscoveredWorkspace {
+  workspace_id: string
+  name: string
+  canonical_path: string
+  source: DiscoveredWorkspaceSource
+  status: DiscoveredWorkspaceStatus
+  freshness?: 'fresh' | 'stale' | 'unknown' | string
+  markers?: string[]
+  git_detected?: boolean | null
+  host_workspace_key?: string
+  observed_at?: string | null
+  managed_project_id?: string | null
+  bound_worker_ids?: string[]
+  has_active_grant?: boolean
+  permission_boundary?: string
+}
+
+export interface AdoptWorkspaceInput {
+  node_id: string
+  installation_id: string
+  workspace_id: string
+  expected_canonical_path: string
+  name: string
+  mode?: ProjectMode
+  bind_worker_ids?: string[]
+  grant_operations?: Array<'read' | 'write'>
+}
+
+export interface AdoptWorkspaceBinding {
+  id: string
+  worker_id: string
+  binding_digest: string
+  created?: boolean
+}
+
+export interface AdoptWorkspaceResponse {
+  project: Project
+  bindings: AdoptWorkspaceBinding[]
+  grants: Grant[]
+  authority_summary: {
+    project_created: boolean
+    bindings_created: number
+    grants_created: number
+  }
 }
 
 export type GrantOperation = 'read_summary' | 'edit_file' | 'read_write'
@@ -283,6 +341,53 @@ export interface SkillWorkspaceData {
   policy?: string
 }
 
+export type AgentSkillScope = 'user' | 'project'
+
+/** A reusable Playbook Skill (SKILL.md-compatible). Applying it only adds
+ * workflow guidance; it never creates or widens a Grant or approval. */
+export interface AgentSkill {
+  id: string
+  slug: string
+  name: string
+  description: string
+  instructions: string
+  scope: AgentSkillScope | (string & {})
+  project_id?: string | null
+  enabled: boolean
+  version?: number
+  last_used_at?: string | null
+  created_at?: string
+  updated_at?: string
+  /** Present on GET detail, create and update responses. */
+  skill_md?: string
+}
+
+export interface CreateAgentSkillInput {
+  name?: string
+  slug?: string
+  description?: string
+  instructions?: string
+  scope?: AgentSkillScope
+  project_id?: string | null
+  enabled?: boolean
+  /** Raw SKILL.md document (YAML frontmatter + Markdown body). */
+  skill_md?: string
+}
+
+export interface UpdateAgentSkillInput extends CreateAgentSkillInput {}
+
+/** Public reference recorded on turns and dispatch stages. */
+export interface AppliedSkillRef {
+  id: string
+  slug: string
+  name: string
+}
+
+export interface AgentSkillList {
+  skills: AgentSkill[]
+  policy?: string
+}
+
 export interface ApprovalRequest {
   id?: string
   summary?: string
@@ -321,6 +426,14 @@ export interface ResourceFact {
   freshness?: 'fresh' | 'stale' | 'unknown' | string
 }
 
+/** One bounded host-reported ACP Agent discovery fact (no binary location). */
+export interface DetectedAgent {
+  agent_key: string
+  harness_kind: string
+  binary_found: boolean
+  enabled_worker_id?: string | null
+}
+
 export interface NodeInventory {
   schema?: 'loom.inventory.v1' | string
   identity?: { node_id?: string; installation_id?: string }
@@ -333,6 +446,10 @@ export interface NodeInventory {
   project_roots?: Record<string, string>
   /** Public controller inspection of an already-declared Node root, null when unavailable. */
   canonical_project_roots?: Record<string, string | null>
+  /** Read-only candidate workspaces reported by this installation's heartbeats. */
+  discovered_workspaces?: DiscoveredWorkspace[]
+  /** Read-only detected ACP Agent CLIs on this installation (discovery only, never a Grant). */
+  detected_agents?: DetectedAgent[]
   hardware_probe?: HardwareProbeSnapshot
   permission_boundary?: string
 }
@@ -360,11 +477,22 @@ export interface PlacementDecision {
   permission_boundary: string
 }
 
+export interface NodeWorkerSummary {
+  id?: string
+  worker_id?: string
+  profile_id?: string
+  harness_kind?: string
+  status?: string
+  capabilities?: Array<string | Record<string, unknown>>
+  supported_effects?: string[]
+}
+
 export interface LoomNode {
   id: string
   node_id?: string
   installation_id?: string
   name?: string
+  workers?: NodeWorkerSummary[]
   status?: 'online' | 'busy' | 'degraded' | 'offline' | string
   online?: boolean
   freshness?: 'fresh' | 'stale_offline' | 'stale_or_offline' | string
@@ -393,13 +521,50 @@ export interface Grant {
   created_at?: string
 }
 
+export type MemoryCategory = 'preference' | 'fact' | 'project_rule' | 'workflow'
+export type MemorySuggestionStatus = 'pending' | 'accepted' | 'dismissed'
+
 export interface Memory {
   id: string
   project_id?: string | null
   content: string
   scope: 'user' | 'global' | 'project' | string
+  category?: MemoryCategory
+  title?: string
+  tags?: string[]
+  enabled?: boolean
+  last_used_at?: string | null
+  version?: number
   created_at?: string
   updated_at?: string
+  source_ticket_id?: string | null
+}
+
+/** A model-proposed durable Memory awaiting explicit one-click confirmation. */
+export interface MemorySuggestion {
+  id: string
+  conversation_id: string
+  turn_id: string
+  scope: 'user' | 'project' | string
+  project_id?: string | null
+  category?: MemoryCategory
+  title?: string
+  content: string
+  tags: string[]
+  reason?: string
+  status: MemorySuggestionStatus | string
+  memory_id?: string | null
+  created_at?: string
+  updated_at?: string
+}
+
+export interface MemorySuggestionAcceptInput {
+  content?: string
+  title?: string
+  category?: MemoryCategory
+  scope?: 'user' | 'project'
+  project_id?: string | null
+  tags?: string[]
 }
 
 export interface Preferences {
@@ -538,6 +703,145 @@ export interface InstallObservationRequest {
   target_id: string
   operation: 'apply' | 'rollback'
   outcome: InstallOutcome
+}
+
+export type SshTargetStatus = 'pending' | 'preflight_ok' | 'preflight_failed' | 'deploying' | 'waiting_heartbeat' | 'online' | 'failed' | 'unknown'
+export type SshBatchStatus = 'preflight_running' | 'preflight_ready' | 'preflight_failed' | 'deploying' | 'completed' | 'partial_attention'
+export type SshAcpAgentKey = 'dsh' | 'gemini' | 'claude' | 'codex'
+
+export interface SshHostSpec {
+  canonical_key: string
+  user?: string | null
+  host: string
+  port?: number | null
+}
+
+export interface SshBinaryCandidate {
+  platform: string
+  os: string
+  arch: string
+  state: 'ready' | 'invalid' | 'missing' | string
+  path_hint: string
+  sha256?: string
+  size_bytes?: number
+  reason?: string
+}
+
+export interface SshBinaryList {
+  schema: 'loom.ssh-deployment-batch.v1' | string
+  dist_dir_hint: string
+  binaries: SshBinaryCandidate[]
+}
+
+export interface SshDeploymentTarget {
+  batch_id: string
+  target_id: string
+  ordinal: number
+  host_spec: SshHostSpec
+  canonical_host: string
+  status: SshTargetStatus
+  detected_os?: string | null
+  detected_arch?: string | null
+  remote_shell_family?: string | null
+  existing_node_state?: Record<string, unknown> | null
+  matched_binary_platform?: string | null
+  matched_binary_sha256?: string | null
+  matched_binary_size_bytes?: number | null
+  enrollment_id?: string | null
+  expected_installation_id?: string | null
+  registered_node_id?: string | null
+  attempt_count: number
+  last_stage?: string | null
+  diagnostic_summary?: string | null
+  preflight_at?: string | null
+  deployed_at?: string | null
+  heartbeat_observed_at?: string | null
+  updated_at: string
+  heartbeat_deadline?: string | null
+  remote_side_effect_possible?: boolean
+  available_actions?: string[]
+}
+
+export interface SshDeploymentPolicy {
+  schema: string
+  real_ssh_bootstrap: boolean
+  remote_code_plaintext_persisted: boolean
+  remote_execution_requires_explicit_confirmation: boolean
+  unknown_outcome_requires_reconciliation: boolean
+  model_brain_tool_exposed: boolean
+  llm_can_trigger_deployment: boolean
+  text: string
+}
+
+export interface SshDeploymentBatchSummary {
+  pending: number
+  preflight_ok: number
+  preflight_failed: number
+  deploying: number
+  waiting_heartbeat: number
+  online: number
+  failed: number
+  unknown: number
+  total: number
+}
+
+export interface SshDeploymentWarning {
+  code: string
+  message: string
+}
+
+export interface SshDeploymentBatch {
+  id: string
+  schema: 'loom.ssh-deployment-batch.v1' | string
+  status: SshBatchStatus
+  coordinator_url: string
+  offline_exit_after_days: number
+  workspace_scan_roots: string[]
+  enabled_acp_agents: SshAcpAgentKey[] | string[]
+  probe_acp_agents?: boolean
+  plan_digest?: string | null
+  approved_at?: string | null
+  created_at: string
+  updated_at: string
+  targets: SshDeploymentTarget[]
+  summary: SshDeploymentBatchSummary
+  warnings?: SshDeploymentWarning[]
+  loopback_coordinator_warning?: string | null
+  policy?: SshDeploymentPolicy
+}
+
+export interface SshDeploymentList {
+  schema: string
+  batches: SshDeploymentBatch[]
+  policy: SshDeploymentPolicy
+}
+
+export interface SshDeploymentPreflightResponse {
+  batch: SshDeploymentBatch
+  host_parse: {
+    specs: Array<{ line_number: number; raw: string; spec: SshHostSpec }>
+    errors: Array<{ line_number: number; raw: string; reason: string }>
+    deduplicated_count: number
+  }
+  policy: SshDeploymentPolicy
+}
+
+export interface SshDeploymentPreflightInput {
+  hosts_text: string
+  coordinator_url: string
+  offline_exit_after_days: number
+  workspace_scan_roots: string[]
+  enabled_acp_agents: SshAcpAgentKey[]
+}
+
+export interface SshDeploymentConfirmInput {
+  reviewed_plan_digest: string
+  selected_target_ids?: string[]
+}
+
+export interface SshDeploymentRetryInput {
+  reviewed_plan_digest: string
+  reconcile_unknown_confirmed?: boolean
 }
 
 export interface ApiErrorBody {

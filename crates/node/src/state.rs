@@ -7,6 +7,8 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 pub(crate) const HOLD_SCHEDULE: &str = "+999999999-12-31T23:59:59Z";
+pub const DECOMMISSIONED_REVOKED: &str = "revoked_by_coordinator";
+pub const DECOMMISSIONED_OFFLINE_TIMEOUT: &str = "offline_timeout_exceeded";
 
 #[derive(Clone, Debug)]
 pub struct Persisted {
@@ -18,6 +20,17 @@ pub struct Persisted {
     pub last_assignment_id: Option<String>,
     pub active_assignment_id: Option<String>,
     pub heartbeat_at: Option<String>,
+    // --- Phase 2 backward-compatible lifecycle fields (all optional on read) ---
+    /// Immutable UTC RFC3339 timestamp of the first time this state directory
+    /// was opened. Never overwritten by a restart.
+    pub first_started_at: Option<String>,
+    /// Most recent UTC RFC3339 timestamp of an authenticated successful HTTP
+    /// 2xx response from the Concierge. Never reset at startup.
+    pub last_successful_contact_at: Option<String>,
+    /// Persisted decommission reason after a node-level revocation
+    /// (`revoked_by_coordinator`) or offline timeout (`offline_timeout_exceeded`).
+    pub decommissioned_reason: Option<String>,
+    pub decommissioned_at: Option<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -43,6 +56,13 @@ impl StateStore {
             Some(value) => decode(value)?,
             None => Persisted::empty(),
         };
+        // Phase 2: the first open timestamps this state directory exactly once.
+        // `last_successful_contact_at` is deliberately NEVER initialized here:
+        // a restart must not reset the offline-timeout anchor. The anchor is
+        // `last_successful_contact_at.or(first_started_at)`.
+        if data.first_started_at.is_none() {
+            data.first_started_at = Some(chrono::Utc::now().to_rfc3339());
+        }
         let active = data.active_assignment_id.clone();
         if let Some(id) = active {
             if let Some(completion) = data.completions.get_mut(&id) {
@@ -386,6 +406,28 @@ impl StateStore {
         Ok(true)
     }
 
+    /// Record an authenticated successful Concierge 2xx response. Clears any
+    /// previously recorded offline-timeout decommission marker.
+    pub fn record_successful_contact(&mut self, at: chrono::DateTime<chrono::Utc>) -> Result<()> {
+        self.data.last_successful_contact_at = Some(at.to_rfc3339());
+        if self.data.decommissioned_reason.as_deref() == Some(DECOMMISSIONED_OFFLINE_TIMEOUT) {
+            self.data.decommissioned_reason = None;
+            self.data.decommissioned_at = None;
+        }
+        self.flush()
+    }
+
+    /// Persist a node-level decommission reason (revocation or offline
+    /// timeout). The node refuses further network work until an operator
+    /// explicitly re-enrolls it.
+    pub fn mark_decommissioned(&mut self, reason: &str) -> Result<()> {
+        if self.data.decommissioned_reason.as_deref() != Some(reason) {
+            self.data.decommissioned_reason = Some(reason.to_owned());
+            self.data.decommissioned_at = Some(chrono::Utc::now().to_rfc3339());
+        }
+        self.flush()
+    }
+
     pub fn set_cancel_requested(&mut self, id: &str, value: bool) -> Result<()> {
         if let Some(assignment) = self.data.assignments.get_mut(id) {
             assignment["cancel_requested"] = json!(value);
@@ -606,6 +648,10 @@ impl Persisted {
             last_assignment_id: None,
             active_assignment_id: None,
             heartbeat_at: None,
+            first_started_at: None,
+            last_successful_contact_at: None,
+            decommissioned_reason: None,
+            decommissioned_at: None,
         }
     }
 }
@@ -649,6 +695,17 @@ fn decode(value: Value) -> Result<Persisted> {
         .get("heartbeat_at")
         .and_then(Value::as_str)
         .map(str::to_owned);
+    let optional_text = |key: &str| {
+        object
+            .get(key)
+            .and_then(Value::as_str)
+            .filter(|value| !value.is_empty())
+            .map(str::to_owned)
+    };
+    let first_started_at = optional_text("first_started_at");
+    let last_successful_contact_at = optional_text("last_successful_contact_at");
+    let decommissioned_reason = optional_text("decommissioned_reason");
+    let decommissioned_at = optional_text("decommissioned_at");
     Ok(Persisted {
         version: 1,
         assignments: assignments
@@ -664,6 +721,10 @@ fn decode(value: Value) -> Result<Persisted> {
         last_assignment_id,
         active_assignment_id,
         heartbeat_at,
+        first_started_at,
+        last_successful_contact_at,
+        decommissioned_reason,
+        decommissioned_at,
     })
 }
 
@@ -685,9 +746,24 @@ fn decode_outbox(value: &Value) -> Result<OutboxItem> {
 }
 
 fn encode(data: &Persisted) -> Value {
-    json!({"version":1,"assignments":data.assignments,"completions":data.completions,
+    let mut value = json!({"version":1,"assignments":data.assignments,"completions":data.completions,
         "outbox":data.outbox.iter().map(|item|json!({"kind":item.kind,"body":item.body,"digest":item.digest,"attempts":item.attempts,"next_attempt_at":item.next_attempt_at,"last_error":item.last_error})).collect::<Vec<_>>(),
-        "deliveries":data.deliveries,"last_assignment_id":data.last_assignment_id,"active_assignment_id":data.active_assignment_id,"heartbeat_at":data.heartbeat_at})
+        "deliveries":data.deliveries,"last_assignment_id":data.last_assignment_id,"active_assignment_id":data.active_assignment_id,"heartbeat_at":data.heartbeat_at});
+    // Phase 2 lifecycle fields: only serialized when set so every legacy
+    // `version: 1` state file stays byte-compatible when absent.
+    if let Some(object) = value.as_object_mut() {
+        for (key, field) in [
+            ("first_started_at", &data.first_started_at),
+            ("last_successful_contact_at", &data.last_successful_contact_at),
+            ("decommissioned_reason", &data.decommissioned_reason),
+            ("decommissioned_at", &data.decommissioned_at),
+        ] {
+            if let Some(text) = field {
+                object.insert(key.to_owned(), json!(text));
+            }
+        }
+    }
+    value
 }
 
 fn sanitize_error(error: &str) -> String {

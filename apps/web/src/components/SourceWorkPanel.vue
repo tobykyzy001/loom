@@ -362,13 +362,13 @@ function submitReviewed() {
 <style scoped>
 .source-work-panel { display: grid; gap: 14px; }
 .source-work-panel textarea, .source-work-panel input, .source-work-panel select { width: 100%; box-sizing: border-box; }
-.source-step-section { display: grid; gap: 10px; padding: 14px; border: 1px solid var(--border-subtle); border-radius: var(--radius-md); background: var(--bg-subtle); }
+.source-step-section { display: grid; gap: 10px; padding: 14px; border: 1px solid var(--border-hairline); border-radius: var(--radius-md); background: var(--bg-subtle); }
 .source-step-heading { display: flex; align-items: center; gap: 8px; }
 .source-step-index { display: inline-flex; align-items: center; justify-content: center; padding: 2px 7px; border-radius: var(--radius-pill); background: var(--brand-soft); color: var(--brand); font-family: var(--font-mono); font-size: var(--text-xs); font-weight: 600; }
 .source-event-scroll { max-height: 240px; overflow-y: auto; padding-right: 4px; }
 .source-event-card { padding: 12px 0; border-top: 1px solid var(--border-subtle); display: grid; gap: 8px; }
 .source-event-card pre { white-space: pre-wrap; overflow-wrap: anywhere; margin: 0; font: inherit; }
-.source-review-card, .source-receipt { border: 1px solid var(--border-subtle); border-radius: var(--radius-md); background: var(--bg-surface); padding: 16px; display: grid; gap: 12px; }
+.source-review-card, .source-receipt { padding: var(--card-padding); display: grid; gap: 12px; }
 .source-scope-confirmation { margin: 0; display: grid; gap: 9px; }
 .source-scope-confirmation > div { display: grid; grid-template-columns: minmax(125px, 35%) 1fr; gap: 8px; }
 .source-scope-confirmation dd { margin: 0; overflow-wrap: anywhere; }

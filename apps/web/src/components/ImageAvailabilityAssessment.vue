@@ -26,7 +26,7 @@ const requirements = 'macOS / arm64 / 64 GiB：这组仅是示例读取评估条
 </script>
 
 <template>
-  <section class="card image-assessment" aria-labelledby="image-assessment-heading" :data-node-assessment="node.id">
+  <section class="card card-compact image-assessment" aria-labelledby="image-assessment-heading" :data-node-assessment="node.id">
     <details class="assessment-disclosure" :open="Boolean(result || error || busy || grantId)">
       <summary class="assessment-summary">
         <span class="assessment-symbol"><AppIcon name="sparkle" :size="17" /></span>
@@ -79,7 +79,7 @@ const requirements = 'macOS / arm64 / 64 GiB：这组仅是示例读取评估条
 .facts,
 .facts > div,
 .assessment-result { min-width: 0; }
-.image-assessment { width: 100%; margin-top: 16px; padding: 0; background: var(--bg-subtle); border: 1px solid var(--border-subtle); border-radius: var(--radius-md); box-shadow: none; overflow: hidden; }
+.image-assessment { width: 100%; margin-top: 16px; padding: 0; background: var(--card-bg); border: 1px solid var(--card-border); border-radius: var(--card-radius); box-shadow: var(--card-shadow); overflow: hidden; }
 .assessment-summary { display: flex; align-items: center; gap: 10px; padding: 13px 16px; list-style: none; cursor: pointer; }
 .assessment-summary::-webkit-details-marker { display: none; }
 .assessment-summary::marker { content: ''; }
@@ -100,13 +100,13 @@ const requirements = 'macOS / arm64 / 64 GiB：这组仅是示例读取评估条
 .assessment-action .button { min-height: 36px; font-size: 13px; }
 .hint { color: var(--text-secondary); font-size: 12px; line-height: 1.7; }
 .facts { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; margin: 16px 0 0; }
-.facts > div { padding: 12px; background: var(--bg-surface); border: 1px solid var(--border-subtle); border-radius: var(--radius-sm); }
+.facts > div { padding: 12px; background: var(--bg-subtle); border: 1px solid var(--border-hairline); border-radius: var(--radius-sm); }
 .facts dt { color: var(--text-primary); font-size: 13px; font-weight: 600; line-height: 1.5; }
 .facts dd { min-width: 0; margin: 5px 0 0; color: var(--text-secondary); font-size: 12px; line-height: 1.65; overflow-wrap: anywhere; }
-.assessment-result { margin-top: 14px; padding: 14px; background: var(--bg-surface); border: 1px solid var(--brand-border); border-radius: var(--radius-md); }
+.assessment-result { margin-top: 14px; padding: 14px; background: var(--bg-subtle); border: 1px solid var(--border-hairline); border-radius: var(--radius-md); }
 .assessment-result h3 { color: var(--text-primary); font-size: 13px; line-height: 1.6; overflow-wrap: anywhere; }
 .finding-lines { display: grid; gap: 8px; margin-top: 12px; }
-.finding-line { display: flex; flex-direction: column; gap: 5px; padding: 10px; background: var(--bg-subtle); border: 1px solid var(--border-subtle); border-radius: var(--radius-sm); font-size: 12px; line-height: 1.6; }
+.finding-line { display: flex; flex-direction: column; gap: 5px; padding: 10px; background: var(--bg-surface); border: 1px solid var(--border-hairline); border-radius: var(--radius-md); font-size: 12px; line-height: 1.6; }
 .finding-line strong { color: var(--text-primary); font-weight: 600; }
 .finding-line strong,
 .finding-line > span { min-width: 0; max-width: 100%; overflow-wrap: anywhere; word-break: break-word; }

@@ -244,6 +244,11 @@ export async function verifyInstallPlansBrowser({ server, admin, root }) {
     await page.locator('.mobile-tabs').waitFor()
     await page.getByRole('navigation', { name: '移动端工作空间' }).getByRole('button', { name: '更多', exact: true }).click()
     assert.equal(await page.getByRole('navigation', { name: '更多工作空间' }).getByRole('button', { name: '部署', exact: true }).count(), 1)
+    // Close the mobile "more" menu via its backdrop so the viewport returns to
+    // the normal page state before the remaining desktop-width assertions.
+    await page.locator('.mobile-more-backdrop').click()
+    assert.equal(await page.locator('.mobile-more-backdrop').count(), 0)
+    await page.setViewportSize({ width: 1280, height: 960 })
     assert.equal(await page.locator('#client-token').count(), 0)
     output.viewport = { width: 390, no_horizontal_overflow: true, mobile_navigation_accessible: true }
     output.recovery = { same_persisted_plans_after_page_reload: true, previous_rollback_observations_count: 2, unknown_still_no_retry: true, service_restart_proven_separately: 'node tests/install/plan.mjs' }

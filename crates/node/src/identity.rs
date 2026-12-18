@@ -137,6 +137,22 @@ impl Identity {
         )
     }
 
+    /// Atomically erase the persisted bearer token after a node-level
+    /// revocation. The identity (keys, node_id, installation_id) is preserved so
+    /// the operator can still identify this installation on disk.
+    pub fn clear_token(&mut self) -> Result<()> {
+        let data = json!({
+            "version": 1,
+            "node_id": self.node_id,
+            "installation_id": self.installation_id,
+            "public_key": self.public_key,
+            "private_key": URL_SAFE_NO_PAD.encode(self.signing_key.to_bytes()),
+        });
+        atomic_json(&self.file, &data)?;
+        self.token = None;
+        Ok(())
+    }
+
     pub fn set_token(&mut self, token: &str) -> Result<()> {
         if token.len() < 16 || token.len() > 4096 || token.chars().any(char::is_whitespace) {
             bail!("registration response contains an invalid node token");

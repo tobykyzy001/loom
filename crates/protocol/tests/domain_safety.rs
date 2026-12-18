@@ -294,6 +294,25 @@ fn model_descriptor_is_explicit_read_only_model_json_target() {
 }
 
 #[test]
+fn model_text_capability_requires_invoke_text_without_a_file_target() {
+    assert_eq!(
+        TicketKind::ModelText.required_permission(),
+        Permission::InvokeText
+    );
+    assert!(!TicketKind::ModelText.requires_explicit_target());
+    assert!(Operation::for_ticket(TicketKind::ModelText, None).is_err());
+    assert!(Operation::for_ticket(TicketKind::ModelText, Some(path("README.md"))).is_err());
+
+    let capability: loom_protocol::node::Capability = serde_json::from_value(serde_json::json!({
+        "ticket_kind": "model_text",
+        "permission": "invoke_text"
+    }))
+    .unwrap();
+    assert_eq!(capability.ticket_kind, TicketKind::ModelText);
+    assert_eq!(capability.permission, Permission::InvokeText);
+}
+
+#[test]
 fn grant_revocation_and_digest_change_fence_execution() {
     let (mut state, report) = fixture();
     let result = state
